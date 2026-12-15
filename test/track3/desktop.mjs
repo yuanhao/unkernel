@@ -7,6 +7,8 @@
 // measure guest V8's eager baseline compiler separately from engine work.
 // Reuse the stock search fixture and pixel verification. No files change.
 import assert from "node:assert/strict";
+// Use variant source with SOURCE_BUNDLE=/path/to/local/unkernel.wasm
+// to run a source build directly. Both kernel builds must use the same flags.
 import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

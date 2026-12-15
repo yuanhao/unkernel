@@ -85,7 +85,15 @@ export const experiments = {
 	bold: { warm: 6, threshold: 65536 },
 	mild: { warm: 3 },
 };
+// "source" is an explicit path through either benchmark for a locally
+// built bundle. Never apply the pinned offset experiments to that kernel.
 export async function kernelFor(name) {
+	if (name === "source") {
+		assert(process.env.SOURCE_BUNDLE, "Set SOURCE_BUNDLE to a trusted local build");
+		const source = await smpKernelFromBundle(readFileSync(process.env.SOURCE_BUNDLE), { verify: true });
+		assert(source && WebAssembly.validate(source), "Expected a valid SMP kernel");
+		return source;
+	}
 	assert(Object.hasOwn(experiments, name), "unknown Track 3 experiment");
 	const smp = await smpKernelFromBundle(readFileSync(process.env.BUNDLE));
 	assert(smp, "expected the pinned UP + SMP bundle");
