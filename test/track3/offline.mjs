@@ -77,5 +77,41 @@ export async function translator(path) {
 
 	emit.immediates = () =>
 		Array.from(new Uint32Array(memory.buffer, Number(instance.exports.offsets()), Number(instance.exports.count())));
+	emit.guard = () =>
+		new Uint32Array(memory.buffer, Number(instance.exports.guardWords()), Number(instance.exports.guardLength())).slice();
 	return emit;
+}
+
+// Test-only exact PC cache. The caller supplies a private snapshot of one
+// executable page. No module, memory, or guard is accepted from a guest.
+// Each cache belongs to one translator configuration and one experiment.
+export function recognize(emit) {
+	const entries = new Map();
+	const stats = { hits: 0, misses: 0, words: 0 };
+	function get(page, pc) {
+		assert(Buffer.isBuffer(page) && page.length === 4096 && !(page.buffer instanceof SharedArrayBuffer));
+		if (!Number.isSafeInteger(pc) || pc < 0 || pc >= 2 ** 48 || pc % 4) return null;
+		const prior = entries.get(pc);
+		if (prior) {
+			const { guard } = prior;
+			let i = 0;
+			while (i < guard.length && page.readUInt32LE(guard[i]) === guard[i + 1]) i += 2;
+			if (i === guard.length) {
+				stats.hits++;
+				stats.words += i / 2;
+				return prior.module;
+			}
+			entries.delete(pc);
+		}
+		stats.misses++;
+		const bytes = emit(page, pc);
+		if (!bytes) return null;
+		const guard = emit.guard();
+		assert(guard.length >= 2 && guard.length <= 128 && !(guard.length % 2));
+		const module = new WebAssembly.Module(bytes);
+		if (entries.size >= 1024) entries.delete(entries.keys().next().value);
+		entries.set(pc, { guard, module });
+		return module;
+	}
+	return { get, stats };
 }

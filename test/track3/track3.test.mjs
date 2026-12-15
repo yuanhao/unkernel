@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { smpKernelFromBundle } from "../../js/core/kpatch.ts";
-import { translator } from "./offline.mjs";
+import { recognize, translator } from "./offline.mjs";
 import { specialize, matchBias } from "./relocation.mjs";
 import { experiments, variant, kernelFor } from "./variants.mjs";
 
@@ -80,4 +80,43 @@ test("a reused emitter decodes new words at a repeated PC and at a page boundary
 	assert(!first.equals(second));
 	page.writeUInt32LE(0xd2800020, 4092);
 	assert.deepEqual(emit(page, pc), first);
+});
+
+test("recognize a compiled path before decoding and execute the retained module", async () => {
+	const emit = await translator(wasm);
+	let decodes = 0;
+	const counted = Object.assign(
+		(page, pc) => {
+			decodes++;
+			return emit(page, pc);
+		},
+		{ guard: emit.guard },
+	);
+	const { get, stats } = recognize(counted);
+	const memory = new WebAssembly.Memory({ initial: 256, maximum: 65536, shared: true });
+	const table = new WebAssembly.Table({ initial: 0, element: "anyfunc" });
+	const result = (module) => {
+		const f = new WebAssembly.Instance(module, { env: { memory, table } }).exports.f;
+		f(4096n, 16384n, 8192n, 0n);
+		return new DataView(memory.buffer).getBigUint64(4096, true);
+	};
+	const pc = 0x1000000000;
+	const page = Buffer.alloc(4096);
+	// B +8, an unreachable word, MOV X0,#1, BL to the next page.
+	[0x14000002, 0, 0xd2800020, 0x94000400].forEach((w, i) => page.writeUInt32LE(w, i * 4));
+	const first = get(page, pc);
+	assert.deepEqual([...emit.guard()], [0, 0x14000002, 8, 0xd2800020, 12, 0x94000400]);
+	page.writeUInt32LE(0xffffffff, 4);
+	assert.equal(get(page, pc), first);
+	assert.equal(result(get(page, pc)), 1n);
+	assert.equal(decodes, 1);
+	page.writeUInt32LE(0xd28000e0, 8); // change the branch target to MOV X0,#7
+	assert.equal(result(get(page, pc)), 7n);
+	assert.equal(decodes, 2);
+	assert.notEqual(get(page, pc + 4096), first);
+	assert.equal(decodes, 3);
+	assert.equal(get(page, pc + 1), null);
+	assert.equal(get(page, -4), null);
+	assert.throws(() => get(Buffer.from(new SharedArrayBuffer(4096)), pc));
+	assert.deepEqual(stats, { hits: 2, misses: 3, words: 6 });
 });

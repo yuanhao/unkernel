@@ -8,14 +8,16 @@
 // after zig build a64-precompile. REBASE=1 prepares translations 17
 // pages away from the original mapping to test rebinding on a real VM.
 // KW_JIT_CHAIN=0 and KW_JIT_V2=1 are
-// independent controls. All runs use a fresh, disposable guest overlay.
+// independent controls. RECOGNIZE=1 with PRECOMPILE runs an isolated
+// cold/warm replay of sampled pages without starting a second VM.
+// All runs use a fresh, disposable guest overlay.
 // Use variant source with SOURCE_BUNDLE=/path/to/local/unkernel.wasm
 // to run a source build directly. Both kernel builds must use the same flags.
 import { createKernel } from "../../js/node.ts";
 import { resolve } from "node:path";
 import { cpus } from "node:os";
 import { kernelFor } from "./variants.mjs";
-import { collect, translator } from "./offline.mjs";
+import { collect, recognize, translator } from "./offline.mjs";
 import { specialize, matchBias } from "./relocation.mjs";
 import { monitor } from "./reuse.mjs";
 
@@ -183,6 +185,42 @@ if (process.env.PRECOMPILE) {
 	const pages = await run("profile");
 	const start = performance.now(),
 		translate = await translator(process.env.PRECOMPILE);
+	if (process.env.RECOGNIZE === "1") {
+		const corpus = pages.flatMap(([off, bases, data]) =>
+			bases.map((base) => ({ pc: base + off, page: Buffer.from(data, "base64") })),
+		);
+		const cache = recognize(translate);
+		const again = (page, pc) => {
+			const bytes = translate(page, pc);
+			return bytes && new WebAssembly.Module(bytes);
+		};
+		let success;
+		function measure(lookup) {
+			const begin = performance.now();
+			let compiled = 0;
+			for (const { page, pc } of corpus) if (lookup(page, pc)) compiled++;
+			const elapsed = performance.now() - begin;
+			success ??= compiled;
+			if (!success || success !== compiled) throw Error("Inconsistent offline replay");
+			return elapsed;
+		}
+		const coldMs = measure(cache.get);
+		const freshMs = [],
+			guardMs = [];
+		for (let i = 0; i < 6; i++) {
+			if (!(i % 2)) freshMs.push(measure(again));
+			guardMs.push(measure(cache.get));
+			if (i % 2) freshMs.push(measure(again));
+		}
+		console.log(JSON.stringify({ mode: "recognize", success, coldMs, freshMs, guardMs, ...cache.stats }));
+	} else await prepare(translate, pages, start);
+} else if (process.env.REUSE === "train") {
+	await run("record");
+	counts.share();
+	await run("time");
+} else await run(mode);
+
+async function prepare(translate, pages, start) {
 	let relocatable = 0,
 		translated = 0,
 		moved = 0,
@@ -229,8 +267,4 @@ if (process.env.PRECOMPILE) {
 	);
 	counts.share();
 	await run("time");
-} else if (process.env.REUSE === "train") {
-	await run("record");
-	counts.share();
-	await run("time");
-} else await run(mode);
+}
