@@ -221,7 +221,8 @@ pub fn clusterEdges(o: Op, b: *const Block) Edges {
 }
 
 /// After member b's terminator `last` (which set l_npc): continue at the
-/// members it may reach (an indirect one compares with every member).
+/// members it may reach. A shortened indirect search falls through to
+/// the normal region exit and dispatches at the computed guest PC.
 pub fn memberTail(e: *Emit, rg: *Region, b: *const Block, last: Op) void {
     switch (last.h) {
         .b, .bl, .goto => if (rg.memberAt(last.imm)) |t| e.toMember(rg, t),
@@ -230,7 +231,7 @@ pub fn memberTail(e: *Emit, rg: *Region, b: *const Block, last: Op) void {
                 if (rg.memberAt(pt)) |t| e.targetIf(rg, t);
             }
         },
-        .br, .blr => for (0..rg.n) |t| e.targetIf(rg, t),
+        .br, .blr => for (0..@min(rg.n, @import("kwemu_options").jit_targets)) |t| e.targetIf(rg, t),
         else => {},
     }
 }

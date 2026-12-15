@@ -383,7 +383,7 @@ pub fn forgetHost(cpu: *Cpu) void {
 pub fn init(cpu: *Cpu) void {
     const st = &cpu.priv.jit;
     askHost(st);
-    st.region_max = max_members;
+    st.region_max = options.jit_region;
     // 0: never (no member counts that many exits)
     st.grow_threshold = if (options.jit_grow == 0) std.math.maxInt(u32) else options.jit_grow;
     // Volatile stores: no memcpy import in the wasm object.
@@ -1187,6 +1187,9 @@ pub fn Jit(comptime I: type) type {
                 return @alignCast(@fieldParentPtr("priv", priv));
             }
             pub fn k64(e: *Emit, v: u64) void {
+                // Only the offline translator records instruction boundaries.
+                const root = @import("root");
+                if (@hasDecl(root, "kwemuOfflineImmediate")) root.kwemuOfflineImmediate(e.pos);
                 e.op(W.i64_const);
                 e.sleb(@bitCast(v));
             }
@@ -1335,10 +1338,19 @@ pub fn Jit(comptime I: type) type {
                 e.close();
                 e.get(I.l_e);
                 e.addr();
-                e.mem(W.i64_load, 3, tlb_off + 8); // add
-                e.get(I.l_va);
-                e.op(W.i64_add);
-                e.addr();
+                // After a full-width tag check, wrapping a sum to i32 only
+                // needs the low 32 bits of each operand. Wasm is little endian.
+                if (options.jit_narrow and e.mem32) {
+                    e.mem(W.i32_load, 2, tlb_off + 8);
+                    e.get(I.l_va);
+                    e.op(W.i32_wrap);
+                    e.op(W.i32_add);
+                } else {
+                    e.mem(W.i64_load, 3, tlb_off + 8);
+                    e.get(I.l_va);
+                    e.op(W.i64_add);
+                    e.addr();
+                }
             }
 
             /// Self-loop back edge: stop (pc = block start, done) when `I.poll`
