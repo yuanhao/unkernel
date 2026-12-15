@@ -7,11 +7,19 @@ import { readFileSync } from "node:fs";
 import { smpKernelFromBundle } from "../../js/core/kpatch.ts";
 import { translator } from "./offline.mjs";
 import { specialize, matchBias } from "./relocation.mjs";
-import { experiments, variant } from "./variants.mjs";
+import { experiments, variant, kernelFor } from "./variants.mjs";
 
 test("stock round trip, all configurations validate, foreign kernel refused", { skip: !process.env.BUNDLE }, async () => {
 	const b = Buffer.from(await smpKernelFromBundle(readFileSync(process.env.BUNDLE)));
 	assert(variant(b).equals(b));
+	const saved = process.env.SOURCE_BUNDLE;
+	try {
+		process.env.SOURCE_BUNDLE = process.env.BUNDLE;
+		assert(b.equals(await kernelFor("source")));
+	} finally {
+		if (saved === undefined) delete process.env.SOURCE_BUNDLE;
+		else process.env.SOURCE_BUNDLE = saved;
+	}
 	for (const [name, opts] of Object.entries(experiments)) {
 		const candidate = variant(b, opts);
 		assert.equal(candidate.equals(b), name === "stock", name);
@@ -57,4 +65,19 @@ test("execute the same bound module at two PCs and compare to fresh code", async
 		mismatch[t.slots[0].at + 1] ^= 1;
 		assert.equal(matchBias(t, mismatch), null);
 	}
+});
+
+test("a reused emitter decodes new words at a repeated PC and at a page boundary", async () => {
+	const emit = await translator(wasm);
+	const page = Buffer.alloc(4096);
+	const pc = 0x1000000ffc;
+	page.writeUInt32LE(0xd2800020, 4092); // mov x0,#1 at the last word
+	const first = emit(page, pc);
+	assert(first && WebAssembly.validate(first));
+	page.writeUInt32LE(0xd28000e0, 4092); // mov x0,#7
+	const second = emit(page, pc);
+	assert(second && WebAssembly.validate(second));
+	assert(!first.equals(second));
+	page.writeUInt32LE(0xd2800020, 4092);
+	assert.deepEqual(emit(page, pc), first);
 });

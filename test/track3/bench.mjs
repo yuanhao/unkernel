@@ -9,8 +9,16 @@
 // pages away from the original mapping to test rebinding on a real VM.
 // KW_JIT_CHAIN=0 and KW_JIT_V2=1 are
 // independent controls. All runs use a fresh, disposable guest overlay.
+// Use variant source with SOURCE_BUNDLE=/path/to/local/unkernel.wasm
+// to run a source build directly. Both kernel builds must use the same flags.
 import { createKernel } from "../../js/node.ts";
 import { resolve } from "node:path";
+import { cpus } from "node:os";
+import { kernelFor } from "./variants.mjs";
+import { collect, translator } from "./offline.mjs";
+import { specialize, matchBias } from "./relocation.mjs";
+import { monitor } from "./reuse.mjs";
+
 function workload() {
 	const rows = Array.from({ length: 4000 }, (_, i) => ({ id: i, title: "Item " + i, rank: (i * 173) % 4093 }));
 	const payload = JSON.stringify(rows);
@@ -33,7 +41,7 @@ function workload() {
 	return { rounds, check };
 }
 const reference = workload().check;
-import { cpus } from "node:os";
+
 function hostBusyPercent(before, after) {
 	if (!before.length || before.length !== after.length) return null;
 	let total = 0,
@@ -48,15 +56,14 @@ function hostBusyPercent(before, after) {
 	}
 	return total ? Math.round((1000 * (total - idle)) / total) / 10 : null;
 }
-import { kernelFor } from "./variants.mjs";
-import { collect, translator } from "./offline.mjs";
-import { specialize, matchBias } from "./relocation.mjs";
-import { monitor } from "./reuse.mjs";
+
 const variant = process.argv[2] || "stock",
 	mode = process.env.PROFILE ? "profile" : "time";
 const kernel = await kernelFor(variant);
 const counts = monitor();
 const threads = +(process.env.CPUS || 4);
+const repeats = Number(process.env.REPEATS ?? 1);
+if (!Number.isSafeInteger(repeats) || repeats < 1) throw Error("REPEATS must be a positive integer");
 if (!Number.isInteger(threads) || threads < 2 || threads > 8) throw Error("Choose 2 to 8 CPUs for the SMP kernel");
 async function run(mode) {
 	const vm = await createKernel({
@@ -69,7 +76,7 @@ async function run(mode) {
 		profile: mode === "profile" ? { insns: 1000000 } : undefined,
 	});
 	if (vm.stats().cpus !== threads || !vm.stats().jit.enabled) {
-		vm.stop();
+		await vm.stop();
 		throw Error("Unexpected vCPU count or JIT unavailable");
 	}
 	async function sh(cmd, input) {
@@ -118,7 +125,6 @@ async function run(mode) {
 	}
 
 	try {
-		console.error("boot", Math.round(performance.now()));
 		await sh(
 			`mkdir -m700 xdg
 sed -i '/^--password-store=/d' ~/.config/chromium-flags.conf
@@ -153,7 +159,7 @@ server.serve_forever()`,
 		const wait = (file) => `for i in {1..1000}; do if test -f ${file}; then break; fi; sleep .05; done; test -f ${file}`;
 		await sh("python3 gate.py </dev/null >/tmp/gate.log 2>&1 & " + wait("listening"));
 		const extra = process.env.SPARK === "1" ? "--js-flags=--always-sparkplug " : "";
-		for (let run = 0; run < (+process.env.REPEATS || 1); run++) {
+		for (let run = 0; run < repeats; run++) {
 			if (run) await sh("rm -f ready go ok0 ok1 ok2");
 			await phase(
 				"chromium-start",
@@ -169,7 +175,8 @@ server.serve_forever()`,
 		}
 		if (mode === "profile" && process.env.PRECOMPILE) return await collect(vm, (await vm.profile()).sites);
 	} finally {
-		vm.stop();
+		// Finish recording on every vCPU before handing modules to a new VM.
+		await vm.stop();
 	}
 }
 if (process.env.PRECOMPILE) {

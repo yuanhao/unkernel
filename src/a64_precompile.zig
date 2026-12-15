@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Yuanhao Li
 //! Offline experiment. Decode the executable page supplied by the caller
-//! in a fresh test machine. No guest instruction executes on this path.
+//! in an isolated scratch buffer. No guest instruction executes on this path.
 //! Output is for measurement only. A matching PC alone cannot authorize
 //! installation in a running machine.
-const std = @import("std");
-const Machine = @import("a64/machine.zig").Machine;
+const kwemu = @import("emu/kwemu.zig");
+const run = @import("a64/run.zig");
 const Blocks = @import("a64/tier.zig").Blocks;
 const jit = @import("a64/jit/emit.zig");
 
-var page: [1024]u32 = undefined;
+var storage: [kwemu.cpu_size]u8 align(8) = undefined;
+var initialized = false;
+var page: [1024]u32 align(4096) = undefined;
 var output: [128 * 1024]u8 = undefined;
 var immediates: [4096]u32 = undefined;
 var num_immediates: usize = 0;
@@ -37,14 +39,21 @@ export fn outputBytes() [*]u8 {
 
 export fn translate(pc: u64) usize {
     if (pc & 3 != 0 or pc >= 1 << 48) return 0;
-    var m = Machine.init(std.heap.wasm_allocator) catch return 0;
-    defer m.deinit();
-    m.code(pc & ~@as(u64, 4095), &page);
-    const block = m.cpu.lookupIn(Blocks, pc) catch return 0;
+    // This offline instance owns exactly one input page and never enters
+    // kw_run. Decode each request from the current input, even at a repeated
+    // PC. No VM mapping, TLB or decoded block is shared with a live guest.
+    const cpu: *kwemu.Cpu = @ptrCast(&storage);
+    if (!initialized) {
+        run.cpuInit(cpu);
+        initialized = true;
+    }
+    cpu.priv.ops_used = 0;
+    var block: kwemu.Block = undefined;
+    Blocks.decode(cpu, &block, pc, @intFromPtr(&page) + (pc & 4095));
     num_immediates = 0;
     var limit: usize = block.n;
-    const size = jit.C.emitModule(m.cpu, block, null, &limit) catch return 0;
+    const size = jit.C.emitModule(cpu, &block, null, &limit) catch return 0;
     if (size > output.len) return 0;
-    @memcpy(output[0..size], m.cpu.priv.jit.buf[0..size]);
+    @memcpy(output[0..size], cpu.priv.jit.buf[0..size]);
     return size;
 }
