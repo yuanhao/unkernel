@@ -46,11 +46,12 @@ pub const Blocks = struct {
         if (pc & 3 != 0) return error.Misaligned;
     }
 
-    /// Same raw words at the same pcs (pc, host address: checked by the caller).
-    pub fn validate(cpu: *Cpu, b: *const Block) bool {
-        const page = b.host & ~page_mask;
+    /// The caller checks the start PC and supplies the current executable
+    /// mapping. Validate the entire original path, including folded branches.
+    pub fn validate(cpu: *Cpu, b: *const Block, host: u64, index: u32) bool {
+        const page = host & ~page_mask;
         const arena = cpu.opArena(Op);
-        const at = cpu.opIndex(b.op);
+        const at = cpu.opIndex(index);
         const o = arena[at..][0..b.ninsn];
         const raw: [*]const u32 = @ptrCast(arena + at + b.n);
         var pc = b.pc;

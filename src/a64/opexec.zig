@@ -716,7 +716,17 @@ pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u
                     const g = &cpu.priv.stats.jit.hb_gen;
                     if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
                 }
-                break :blk doOp(h, w, o, x, cpu, end_pc);
+                const next = doOp(h, w, o, x, cpu, end_pc);
+                if (@import("kwemu_options").fuse and !kwemu.stats_on and (h == .adds_i or h == .adds_rr)) {
+                    // Both operations always have a successor. Leave the
+                    // two op slots intact for JIT entries, budgets and
+                    // exact side-exit refunds.
+                    if (o[1].h == .bcond_x) {
+                        o += 1;
+                        break :blk doOp(.bcond_x, word(o), o, x, cpu, end_pc);
+                    }
+                }
+                break :blk next;
             },
         };
         if (r != .cont) {

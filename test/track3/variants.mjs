@@ -18,7 +18,7 @@ export function variant(
 	);
 	const b = Buffer.from(bytes);
 	assert([0, 1, 2, 3, 4, 6].includes(warm));
-	assert([1, 4, 8, 16].includes(region));
+	assert([1, 2, 4, 8, 16].includes(region));
 	assert([2048, 8192, 32768, 49152].includes(grow));
 	for (const i of [7393274, 7602400, 7612093, 7612120]) {
 		assert.equal(b.readUInt32LE(i), 0x08808041);
@@ -76,6 +76,10 @@ export const experiments = {
 	noTargets: { targets: 0 },
 	fourOne: { region: 4, targets: 1 },
 	fourZero: { region: 4, targets: 0 },
+	twoZero: { region: 2, targets: 0 },
+	twoLate: { region: 2, targets: 0, threshold: 262144 },
+	fourLate: { region: 4, targets: 0, threshold: 262144 },
+	fourLater: { region: 4, targets: 0, threshold: 524288 },
 	wide: { warm: 4 },
 	tight: { warm: 0 },
 	eager: { grow: 2048 },

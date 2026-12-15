@@ -188,6 +188,9 @@ pub const BlockState = if (enabled) extern struct {
     st: u32 = never,
     /// Times `run` entered this compiled block right after compiled code
     /// of another region left towards it (see `noteExit`).
+    /// While op == op_gone and predecode is enabled, this unused field
+    /// holds 1 + the previous nursery offset (0 if unavailable). A lookup
+    /// always initializes fresh JIT state before returning a restored block.
     hits: u32 = 0,
 } else extern struct {};
 

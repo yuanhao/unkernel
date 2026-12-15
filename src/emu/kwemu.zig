@@ -161,12 +161,14 @@ pub const ten_default = 128 * 1024;
 const ten_renumber: u32 = 0xf000_0000;
 /// Block.op of a block whose ops were discarded by a nursery or tenured
 /// reset: its pc, host and compile countdown stay (a re-decode of the same
-/// pc and host takes the countdown over), and it is never revalidated.
+/// pc and host takes the countdown over). Only the predecode experiment
+/// may recover its previous nursery slots.
 pub const op_gone: u32 = std.math.maxInt(u32);
 /// Code-page marks: `nmarks` entries in sets of `mark_ways`, keyed by host
 /// page (`markChunks`).
 pub const nmarks = 4096;
 pub const mark_ways = 8;
+pub const predecode = jc.enabled and @import("kwemu_options").predecode;
 const no_tgen = std.math.maxInt(u64);
 
 const a64_state = @import("../a64/state.zig");
@@ -907,9 +909,14 @@ pub const Cpu = extern struct {
         self.clearMarks();
         const bs: [*]volatile Block = &self.priv.blocks;
         for (0..nblocks) |i| {
-            if (bs[i].pc == std.math.maxInt(u64) or bs[i].op == op_gone) continue;
+            if (bs[i].pc == std.math.maxInt(u64)) continue;
+            if (bs[i].op == op_gone) {
+                if (predecode) bs[i].jx.hits = 0; // the earlier nursery has expired
+                continue;
+            }
             if (bs[i].op < self.priv.nursery) {
                 if (jc.enabled) std.debug.assert(bs[i].jx.st < jc.compiled);
+                if (predecode) bs[i].jx.hits = bs[i].op + 1;
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
             } else if (bs[i].tgen != 0 and bs[i].tgen == self.execGen(bs[i].pc)) {
@@ -936,6 +943,7 @@ pub const Cpu = extern struct {
         for (0..nblocks) |i| {
             if (bs[i].pc == std.math.maxInt(u64) or bs[i].op == op_gone) continue;
             if (bs[i].op >= self.priv.nursery) {
+                if (predecode) bs[i].jx.hits = 0;
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
             }
@@ -981,6 +989,7 @@ pub const Cpu = extern struct {
                 if (b.op == self.priv.ten_tail + 1) {
                     if (stats_on) a64_tier.axTenEvict(self, b);
                     if (jc.enabled) jc.evict(self, b);
+                    if (predecode) b.jx.hits = 0;
                     b.op = op_gone;
                     b.tgen = no_tgen;
                 }
@@ -1109,7 +1118,7 @@ pub const Cpu = extern struct {
     //   D.max_slots: u32                 op-arena slots one block may use
     //   D.LookupError: error set         core.Error plus anything D.check returns
     //   D.check(pc) D.LookupError!void   before the exec fetch of a new block
-    //   D.validate(cpu, b) bool          same raw instruction bits as decoded
+    //   D.validate(cpu, b, host, op) bool   compare saved words to executable host mapping
     //   D.decode(cpu, b, pc, host)       fill b.{pc, host, end_pc, op, n,
     //                                    ninsn, mask} and its arena slots,
     //                                    starting at ops_used (advance it)
@@ -1136,14 +1145,17 @@ pub const Cpu = extern struct {
         const host = try self.execHost(pc);
         const gen = self.execGen(pc);
         for (self.priv.blocks[set..][0..2]) |*b| {
-            if (b.pc == pc and b.host == host and b.op != op_gone and D.validate(self, b)) {
+            // The JIT embeds PC and op identity, never host addresses.
+            // A remap can keep even a live module after all instructions
+            // match on the new executable page. Do not edit b on a miss.
+            if (b.pc == pc and (predecode or b.host == host) and b.op != op_gone and D.validate(self, b, host, b.op)) {
+                if (predecode) b.host = host;
                 b.tgen = gen;
                 self.markCode(host & ~page_mask, b.mask);
                 count(self, "revalidated", 1);
                 return b;
             }
         }
-        count(self, "decoded", 1);
         const v = &self.priv.victim[set / 2];
         // Reuse a way that already holds this pc (stale copy), else the victim.
         const way: usize = if (self.priv.blocks[set].pc == pc) 0 else if (self.priv.blocks[set + 1].pc == pc) 1 else blk: {
@@ -1160,7 +1172,12 @@ pub const Cpu = extern struct {
         if (stats_on) a64_tier.axDecode(self, b, pc, host);
         if (stats_on and heat == jc.never) a64_tier.axLost(self, b, false);
         if (jc.enabled) jc.drop(self, b); // its code belongs to the old contents
-        D.decode(self, b, pc, host);
+        if (predecode and b.pc == pc and self.restoreNursery(D, b, host)) {
+            count(self, "revalidated", 1);
+        } else {
+            count(self, "decoded", 1);
+            D.decode(self, b, pc, host);
+        }
         b.tgen = gen;
         b.jx = if (jc.enabled) jc.newBlock(self) else .{};
         if (jc.enabled and heat != jc.never) b.jx.st = heat;
@@ -1168,12 +1185,33 @@ pub const Cpu = extern struct {
         return b;
     }
 
+    /// Only the previous nursery's untouched suffix can be read. The
+    /// caller has checked alignment, executable mapping, block identity
+    /// and space for a full decode. Check every raw word, including folded
+    /// targets, before moving slots. A forward copy permits overlap.
+    fn restoreNursery(self: *Cpu, comptime D: type, b: *Block, host: u64) bool {
+        if (b.op != op_gone or b.jx.hits == 0) return false;
+        const old = b.jx.hits - 1;
+        const start = self.priv.ops_used;
+        if (old < start) return false;
+        const slots = @as(u64, b.n) + (@as(u64, b.ninsn) + 3) / 4;
+        std.debug.assert(old + slots <= self.priv.nursery and slots <= D.max_slots);
+        if (!D.validate(self, b, host, old)) return false;
+        b.host = host;
+        if (old != start) {
+            const arena: [*]volatile Slot = &self.priv.ops;
+            for (0..slots) |i| arena[start + i] = arena[old + i];
+        }
+        b.op = @intCast(start);
+        self.priv.ops_used = start + slots;
+        return true;
+    }
+
     /// The op arena as `T` (a 16-byte op type of some ISA).
     pub inline fn opArena(self: *Cpu, comptime T: type) [*]T {
         comptime std.debug.assert(@sizeOf(T) == @sizeOf(Slot) and @alignOf(T) <= @alignOf(Slot));
         return @ptrCast(&self.priv.ops);
     }
-
 };
 
 comptime {

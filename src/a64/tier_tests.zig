@@ -874,8 +874,14 @@ test "a64 tier: an interrupt stop inside a compiled region names the member that
     } else {
         try t.expectEqual(@as(u64, 0x10200), m.cpu.priv.a64.stop_block);
         if (jc.enabled) {
-            // One entry into the region at A, which ran on to C.
-            try t.expectEqual(entries + 1, m.cpu.priv.jit.entries);
+            // Chaining or a full indirect search reaches C from A in
+            // one entry. Without either, A, B and C dispatch separately.
+            const delta = m.cpu.priv.jit.entries - entries;
+            if (m.cpu.priv.jit.chain or (options.jit_targets >= 4 and options.jit_region >= 4)) {
+                try t.expectEqual(@as(u64, 1), delta);
+            } else if (options.jit_targets == 0) {
+                try t.expectEqual(@as(u64, 3), delta);
+            } else try t.expect(delta >= 1 and delta <= 3);
             try t.expectEqual(@intFromEnum(tier.StopTier.compiled), m.cpu.priv.a64.stop_tier);
         } else try t.expectEqual(@intFromEnum(tier.StopTier.decoded), m.cpu.priv.a64.stop_tier);
     }
@@ -1284,4 +1290,106 @@ test "a64 tier fuzz: random instruction soups, tier (wasm64 unit tests: the JIT)
     if (jc.enabled) std.debug.print("a64 jit fuzz: {d} programs: {d} compiles ({d} regions grown), {d} entries, {d} hand-backs, {d} flushes during a compile\n", .{
         n, jit_totals.compiles, jit_totals.grows, jit_totals.entries, jit_totals.handbacks, jit_totals.flushes,
     });
+}
+
+test "a64 tier: reuse only intact translations from the last nursery" {
+    if (!kwemu.predecode) return;
+    const MustReuse = struct {
+        pub const LookupError = tier.Blocks.LookupError;
+        pub const check = tier.Blocks.check;
+        pub const validate = tier.Blocks.validate;
+        pub const max_slots = tier.Blocks.max_slots;
+        pub fn decode(_: *Cpu, _: *kwemu.Block, _: u64, _: u64) void {
+            @panic("expected reuse before decode");
+        }
+    };
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const pc = 0x100000;
+    // One small block followed by a longer one, so that copying the
+    // second to offset zero overlaps the previous copy.
+    m.code(pc, &.{ A.svc, A.b(2), A.svc, A.addi(0, 0, 1), A.addi(0, 0, 2), A.svc });
+    _ = try m.cpu.lookupIn(tier.Blocks, pc);
+    const b = try m.cpu.lookupIn(tier.Blocks, pc + 4);
+    const old = b.op;
+    try t.expect(old > 0 and old < b.n);
+    b.jx.st = 928;
+    m.cpu.resetNursery();
+    try t.expectEqual(old + 1, b.jx.hits);
+    const restored = try m.cpu.lookupIn(MustReuse, pc + 4);
+    try t.expectEqual(@as(u32, 0), restored.op);
+    try t.expectEqual(@as(u32, 928), restored.jx.st);
+    try t.expectEqual(@as(u32, 0), restored.jx.hits);
+    // Mutate a non-contiguous instruction behind the folded B. Its
+    // original decode would have produced 3, not 9.
+    m.cpu.resetNursery();
+    std.mem.writeInt(u32, m.at(pc + 12)[0..4], A.addi(0, 0, 7), .little);
+    try t.expectEqual(@as(u64, 9), try Marks.go(&m, pc + 4));
+    const other = try m.cpu.lookupIn(tier.Blocks, pc);
+    m.cpu.resetNursery();
+    try t.expect(other.jx.hits != 0);
+    m.cpu.resetNursery();
+    try t.expectEqual(@as(u32, 0), other.jx.hits);
+    _ = try m.cpu.lookupIn(tier.Blocks, pc);
+    m.cpu.resetNursery();
+    m.unmap(pc);
+    try t.expectError(error.PageFault, m.cpu.lookupIn(tier.Blocks, pc));
+}
+
+test "a64 tier: an identical executable remap retains a compiled slot before decode" {
+    if (!kwemu.predecode) return;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const pc = 0x100000;
+    const frame = m.frame();
+    m.code(pc, &.{ A.addi(0, 0, 5), A.svc });
+    try t.expectEqual(@as(u64, 5), try Marks.go(&m, pc));
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    const old = b.*;
+    try t.expect(old.jx.st >= jc.compiled);
+    m.map(pc, frame, R | W);
+    Marks.put(&m, pc, 5);
+    try t.expectError(error.PageFault, m.cpu.lookupIn(tier.Blocks, pc));
+    m.map(pc, frame, R | W | X);
+    const same = try m.cpu.lookupIn(tier.Blocks, pc);
+    try t.expect(old.host != same.host);
+    try t.expectEqual(old.op, same.op);
+    try t.expectEqual(old.jx.st, same.jx.st);
+    try t.expect(m.cpu.isMarked(Marks.host(&m, frame)));
+    try t.expectEqual(@as(u64, 5), try Marks.go(&m, pc));
+    m.map(pc, m.frame(), R | X);
+    Marks.put(&m, pc, 8);
+    try t.expectEqual(@as(u64, 8), try Marks.go(&m, pc));
+    try t.expect(old.op != b.op);
+}
+
+test "a64 tier: flag and branch dispatch agrees with reference at every budget" {
+    if (!options.fuse) return;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    const pc = 0x10000;
+    // SUBS immediate and SUBS register (unshifted), with a taken and a
+    // fall-through side exit. Force the interpreter even with an eager host.
+    for ([_]u32{ A.subsi(1, 0, 7), 0xeb02_0001 }) |sub| {
+        const words = [_]u32{ sub, A.bcond(0, 2), A.addi(3, 3, 8), A.addi(3, 3, 1), A.svc };
+        m.code(pc, &words);
+        ref.code(pc, &words);
+        if (jc.enabled) (try m.cpu.lookupIn(tier.Blocks, pc)).jx.st = jc.never;
+        for ([_]u64{ 7, 8 }) |value| {
+            for (1..7) |budget| {
+                for ([_]*Machine{ &m, &ref }) |machine| {
+                    machine.regs = .{};
+                    machine.regs.pc = pc;
+                    machine.regs.x[0] = value;
+                    machine.regs.x[2] = 7;
+                    machine.cpu.icount = 0;
+                }
+                try t.expectEqual(ref.runRef(budget), m.run(budget));
+                try t.expectEqual(ref.cpu.icount, m.cpu.icount);
+                try t.expectEqualSlices(u8, std.mem.asBytes(&ref.regs), std.mem.asBytes(&m.regs));
+            }
+        }
+    }
 }

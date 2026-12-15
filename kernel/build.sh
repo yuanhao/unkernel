@@ -95,6 +95,9 @@
 #   KWEMU_JIT=0    build those libraries without the JIT tier (-Dkwemu-jit=false; the
 #                  kernel then imports no unkernel.kw_host_jit_*; ignored with KWEMU=).
 #                  Default 1
+#   KWEMU_PREDECODE=true  revalidate remaps and reclaim still-intact decoded blocks (JIT only)
+#   KWEMU_FUSE=true       dispatch adjacent flag-setting ops and B.cond side exits together
+#   KWEMU_JIT_THRESHOLD=262144  delay compilation (default 131072)
 #   KWEMU_JIT_REGION=4   cap blocks per region (1..16, default 16)
 #   KWEMU_JIT_TARGETS=0  cap inline indirect targets (0..16, default 16)
 #   KWEMU_JIT_NARROW=true  narrow memory32 TLB addends (default false)
@@ -275,6 +278,9 @@ kwemu_obj() {
 		# Always run it: zig build is incremental and keeps libkwemu.a current
 		# (also after a `zig build` or `zig build test` without the JIT option).
 		need_zig
+		flags+=("-Dkwemu-jit-threshold=${KWEMU_JIT_THRESHOLD:-131072}")
+		flags+=("-Dkwemu-predecode=${KWEMU_PREDECODE:-false}")
+		flags+=("-Dkwemu-fuse=${KWEMU_FUSE:-false}")
 		flags+=("-Dkwemu-jit-region=${KWEMU_JIT_REGION:-16}")
 		flags+=("-Dkwemu-jit-targets=${KWEMU_JIT_TARGETS:-16}")
 		flags+=("-Dkwemu-jit-narrow=${KWEMU_JIT_NARROW:-false}")
@@ -317,6 +323,7 @@ kernel_stamps() {
 			(cd "$ksrc" && git --no-optional-locks ls-files -z -o --exclude-standard | xargs -0r sha256sum)
 			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
 			echo "zig $("${zig:-zig}" version 2>/dev/null) jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
+			echo "predecode ${KWEMU_PREDECODE:-false} fuse ${KWEMU_FUSE:-false} threshold ${KWEMU_JIT_THRESHOLD:-131072}"
 			echo "region ${KWEMU_JIT_REGION:-16} targets ${KWEMU_JIT_TARGETS:-16} narrow ${KWEMU_JIT_NARROW:-false}"
 		} | sha256sum | cut -c1-12
 	)"

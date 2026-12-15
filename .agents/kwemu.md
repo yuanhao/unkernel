@@ -83,7 +83,10 @@ block is shaped is the ISA's (a64/tier.md).
 - **Coherence.** A block is trusted only under the generation it was
   validated with. Flushes, `kw_set_pgd` and instruction-cache invalidation
   (A64 IC IVAU, `Cpu.icInvalidate`) retire generations. A stale block is
-  revalidated (same pc, host address and raw bits) or re-decoded. Guest
+  revalidated (same pc, host address and raw bits by default) or re-decoded.
+  With `-Dkwemu-predecode=true` in a JIT build, revalidation can use a
+  different executable mapping after comparing the raw words on that
+  mapping. Intact slots from the last nursery are checked the same way. Guest
   stores are tracked exactly: pages holding code have a mark (host page
   and a 64-byte-chunk bitmap; 4096 marks in sets of 8 ways), and their
   write-TLB entries carry `code_flag`, which sends stores to the slow
