@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Yuanhao Li
+// zig build a64-precompile, then BUNDLE=/path/to/unkernel.wasm node --test test/track3/track3.test.mjs
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { smpKernelFromBundle } from "../../js/core/kpatch.ts";
+import { translator } from "./offline.mjs";
+import { specialize, matchBias } from "./relocation.mjs";
+import { experiments, variant } from "./variants.mjs";
+
+test("stock round trip, all configurations validate, foreign kernel refused", { skip: !process.env.BUNDLE }, async () => {
+	const b = Buffer.from(await smpKernelFromBundle(readFileSync(process.env.BUNDLE)));
+	assert(variant(b).equals(b));
+	for (const [name, opts] of Object.entries(experiments)) {
+		const candidate = variant(b, opts);
+		assert.equal(candidate.equals(b), name === "stock", name);
+		assert(WebAssembly.validate(candidate), name);
+	}
+	assert.throws(() => variant(b, { region: 0 }));
+	b[0] ^= 1;
+	assert.throws(() => variant(b));
+});
+const wasm = process.env.PRECOMPILE ?? "zig-out/bin/a64-precompile.wasm";
+test("execute the same bound module at two PCs and compare to fresh code", async () => {
+	const emit = await translator(wasm);
+	const page = Buffer.alloc(4096);
+	// mov x0,#1, add x0,x0,#2, bl .+0x1000. LR and the exit PC both depend on the mapping.
+	[0xd2800020, 0x91000800, 0x94000400].forEach((w, i) => page.writeUInt32LE(w, 4 * i));
+	const pc = 0x1000000000;
+	assert.equal(emit(page, pc + 2), null);
+	assert.equal(emit(page, 2 ** 48), null);
+	const b = emit(page, pc),
+		offsets = emit.immediates();
+	const other = emit(page, pc + 4096);
+	const t = specialize(b, offsets, other, 4096);
+	assert(t);
+	const memory = new WebAssembly.Memory({ initial: 256, maximum: 65536, shared: true });
+	const table = new WebAssembly.Table({ initial: 0, element: "anyfunc" });
+	const view = new DataView(memory.buffer);
+	function call(module, slide) {
+		const f = new WebAssembly.Instance(module, { env: { memory, table, slide } }).exports.f;
+		new Uint8Array(memory.buffer, 4096, 1024).fill(0);
+		f(4096n, 16384n, 8192n, 0n);
+		return [0, 30, 32].map((i) => view.getBigUint64(4096 + i * 8, true));
+	}
+	for (const bias of [-8192, 0, 4096, 4096 * 17]) {
+		const fresh = emit(page, pc + bias);
+		assert.equal(matchBias(t, fresh), BigInt(bias));
+		const result = call(t.module, BigInt(bias));
+		assert.deepEqual(result, [3n, BigInt(pc + bias + 12), BigInt(pc + bias + 8 + 4096)]);
+		assert.deepEqual(result, call(new WebAssembly.Module(fresh), 0n));
+		const changed = Buffer.from(fresh);
+		changed[changed.length - 2] ^= 1;
+		assert.equal(matchBias(t, changed), null);
+		const mismatch = Buffer.from(fresh);
+		mismatch[t.slots[0].at + 1] ^= 1;
+		assert.equal(matchBias(t, mismatch), null);
+	}
+});
