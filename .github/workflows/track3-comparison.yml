@@ -71,6 +71,8 @@ jobs:
 
       - name: Build patched linker and dependencies
         run: |
+          # Kbuild invokes the tracked ld.lld copy directly.
+          cmp kernel/tools/fake-llvm/{llvm-wrapper.py,ld.lld}
           kernel/build.sh toolchain
           pnpm install --frozen-lockfile
           kernel/build.sh datadisk
@@ -99,6 +101,7 @@ jobs:
           for (const bytes of [up, smp]) {
             const m = new WebAssembly.Module(bytes);
             const hint = WebAssembly.Module.exports(m).some(e => e.kind === "function" && e.name === "kw_set_interactive");
+            console.log(process.argv[3], bytes === up ? "UP" : "SMP", "interaction hint", hint);
             assert.equal(hint, process.argv[3] === "interactive");
           }
           JS
@@ -115,6 +118,13 @@ jobs:
           path: comparison/
           retention-days: 1
           if-no-files-found: error
+
+      - name: Run SDK interaction tests on both kernels and verify Linux filename support
+        run: |
+          for variant in combined interactive; do
+            SOURCE_BUNDLE="$PWD/comparison/$variant.wasm" node --test test/track3/interaction.test.mjs
+          done
+          UNKERNEL_TEST_KERNEL="$PWD/comparison/interactive.wasm" node --test --test-name-pattern='vm.mount\(\) and unmount' test/api.test.ts
 
       - name: Check the interactive interpreter against QEMU and the internal reference
         run: |
