@@ -70,6 +70,22 @@ const Cpu = kwemu.Cpu;
 const Block = kwemu.Block;
 
 pub const enabled = options.jit and builtin.cpu.arch == .wasm64;
+pub const interactive = enabled and options.interactive;
+
+// One hint per VM, shared by its CPUs. Sample it at kw_run entry, never
+// on an individual op. The host can turn it off without flushing slots.
+// A hint speeds up admission only: budget, icount, loop passes, faults,
+// executable-page checks and the no-JIT sentinel keep their usual units.
+var interaction_shift: u32 = 0;
+
+pub fn setInteractive(shift: u32) callconv(.c) void {
+    if (interactive) @atomicStore(u32, &interaction_shift, @min(shift, 4), .monotonic);
+}
+
+pub inline fn interactionShift() u5 {
+    if (!interactive) return 0;
+    return @intCast(@atomicLoad(u32, &interaction_shift, .monotonic));
+}
 
 /// Table slots (stub functions) owned by kwemu.
 pub const npool = 1024;
@@ -2019,12 +2035,13 @@ pub fn Jit(comptime I: type) type {
         /// A pass through `b` is about to run: whether it runs compiled. Counts the
         /// pass towards the threshold and compiles the block once it is hot. One
         /// load and no store for a block that is never compiled.
-        pub inline fn ready(cpu: *Cpu, b: *Block) Go {
+        pub inline fn ready(cpu: *Cpu, b: *Block, shift: u5) Go {
             const s = b.jx.st;
             if (s >= compiled) return .compiled;
             if (s == never) return .interp;
-            if (s > b.ninsn) {
-                b.jx.st = s - b.ninsn;
+            const credit = @as(u32, b.ninsn) << shift;
+            if (s > credit) {
+                b.jx.st = s - credit;
                 return .interp;
             }
             if (compile(cpu, b)) return .again;

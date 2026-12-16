@@ -8,6 +8,8 @@ const a64 = @import("a64/run.zig");
 
 comptime {
     a64.exportAbi();
+    const jc = @import("emu/jitcore.zig");
+    if (jc.interactive) @export(&jc.setInteractive, .{ .name = "kw_set_interactive" });
 }
 
 /// Safety checks are compiled out in release builds; anything that still

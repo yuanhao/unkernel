@@ -1179,7 +1179,10 @@ fn fuzzOne(gpa: std.mem.Allocator, seed: u64, max_insns: u64) !void {
         jit_totals.flushes += jit_tests.hook.flushes;
         jit_tests.hook = .{};
     };
+    defer jc.setInteractive(0);
     while (T.cpu.icount < max_insns and f.events < 4000) {
+        // Vary admission without changing the random program or its slices.
+        if (jc.interactive) jc.setInteractive(@intCast((seed +% f.events) % 5));
         const slice: u64 = switch (r.uintLessThan(u32, 4)) {
             0 => 1 + r.uintLessThan(u64, 8),
             1 => 1 + r.uintLessThan(u64, 70),
@@ -1392,4 +1395,36 @@ test "a64 tier: flag and branch dispatch agrees with reference at every budget" 
             }
         }
     }
+}
+
+test "a64 tier: interaction changes admission without charging extra instructions" {
+    if (!jc.interactive) return;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    defer jc.setInteractive(0);
+    const pc = 0x100000;
+    m.code(pc, &.{ A.addi(0, 0, 1), A.svc });
+    const b = try m.cpu.lookupIn(tier.Blocks, pc);
+    b.jx.st = 21;
+    for ([_]u32{ 0, 3, 0, 4 }, [_]u32{ 19, 3, 1, 0 }, 1..) |shift, remaining, i| {
+        jc.setInteractive(shift);
+        m.regs.pc = pc;
+        try t.expectEqual(mach.EV_SYSCALL, m.run(2));
+        try t.expectEqual(@as(u64, 2 * i), m.cpu.icount);
+        try t.expectEqual(@as(u64, i), m.regs.x[0]);
+        try t.expectEqual(@as(u64, pc + 8), m.regs.pc);
+        if (remaining > 0) try t.expectEqual(remaining, b.jx.st) else try t.expect(b.jx.st >= jc.compiled);
+    }
+    jc.setInteractive(0xffff_ffff);
+    try t.expectEqual(@as(u5, 4), jc.interactionShift());
+    m.code(pc + 4096, &.{ A.addi(0, 0, 1), A.svc });
+    const cold = try m.cpu.lookupIn(tier.Blocks, pc + 4096);
+    cold.jx.st = jc.never;
+    m.regs.pc = pc + 4096;
+    try t.expectEqual(mach.EV_BUDGET, m.run(1));
+    try t.expectEqual(@as(u64, 9), m.cpu.icount);
+    try t.expectEqual(@as(u64, pc + 4100), m.regs.pc);
+    m.regs.pc = pc + 4096;
+    try t.expectEqual(mach.EV_SYSCALL, m.run(2));
+    try t.expectEqual(jc.never, cold.jx.st);
 }

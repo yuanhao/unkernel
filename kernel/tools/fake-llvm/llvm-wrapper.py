@@ -183,6 +183,8 @@ def rewrite_lld(original_args):
     # Only add these for the final link, i.e. not at relocatable pre-link stages.
     if not "-r" in args:
         args.extend(get_linker_flags(max_memory, "-shared" in args))
+        # Optional host hint. Only the interactive kwemu build defines it.
+        args.append("--export-if-defined=kw_set_interactive")
 
     return args
 

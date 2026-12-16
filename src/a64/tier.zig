@@ -270,6 +270,7 @@ pub fn trapEvent(cpu: *Cpu, regs: *Regs) u32 {
 /// towards its compile threshold runs at most the countdown's worth of
 /// passes in runOps, so its next pass compiles it.
 pub fn run(cpu: *Cpu, regs: *Regs) u32 {
+    const shift = jc.interactionShift();
     const start = cpu.budget;
     var left = start;
     defer {
@@ -340,7 +341,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         var cap = left;
         if (kwemu.stats_on) axReason(cpu, Ax.never);
         if (jc.enabled) {
-            const go = jit.C.ready(cpu, blk);
+            const go = jit.C.ready(cpu, blk, shift);
             if (go == .again) {
                 // It compiled, and a flush came during the compile: blk may
                 // be gone. Nothing of it ran; take it back and look it up
