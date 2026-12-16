@@ -22,7 +22,9 @@ jobs:
     env:
       KWEMU_JIT_REGION: "4"
       KWEMU_JIT_TARGETS: "0"
-      KWEMU_JIT_THRESHOLD: "131072"
+      KWEMU_JIT_THRESHOLD: "262144"
+      KWEMU_PREDECODE: "true"
+      KWEMU_FUSE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +38,7 @@ jobs:
             sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config
+            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config qemu-user
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -71,10 +73,10 @@ jobs:
       - name: Build paired UP and SMP kernels and run kwtest
         run: |
           mkdir -p comparison
-          for variant in control combined; do
-            export KWEMU_PREDECODE=false KWEMU_FUSE=false
-            if [[ "$variant" = combined ]]; then
-              export KWEMU_PREDECODE=true KWEMU_FUSE=true KWEMU_JIT_THRESHOLD=262144
+          for variant in combined interactive; do
+            export KWEMU_INTERACTIVE=false
+            if [[ "$variant" = interactive ]]; then
+              export KWEMU_INTERACTIVE=true
             fi
             kernel/build.sh kernel
             kernel/build.sh smp
@@ -84,9 +86,21 @@ jobs:
             node js/cli.ts --timeout 900 --smp 2 --kernel "$bundle" --initrd base-test \
               --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee "$variant.log"
             grep -q 'kwtest: 0 failure(s)' "$variant.log"
+            node --input-type=module - "$bundle" "$variant" <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { smpKernelFromBundle } from "./js/core/kpatch.ts";
+          const up = readFileSync(process.argv[2]);
+          const smp = await smpKernelFromBundle(up, { verify: true });
+          for (const bytes of [up, smp]) {
+            const m = new WebAssembly.Module(bytes);
+            const hint = WebAssembly.Module.exports(m).some(e => e.kind === "function" && e.name === "kw_set_interactive");
+            assert.equal(hint, process.argv[3] === "interactive");
+          }
+          JS
             cp "$bundle" "comparison/$variant.wasm"
           done
-          if cmp -s comparison/control.wasm comparison/combined.wasm; then
+          if cmp -s comparison/combined.wasm comparison/interactive.wasm; then
             echo "Both bundle builds are identical"
             exit 1
           fi
@@ -97,3 +111,9 @@ jobs:
           path: comparison/
           retention-days: 1
           if-no-files-found: error
+
+      - name: Check the interactive interpreter against QEMU and the internal reference
+        run: |
+          zig build test -Dkwemu-jit=true -Dkwemu-atomics=true -Dkwemu-interactive=true \
+            -Dkwemu-jit-threshold=262144 -Dkwemu-predecode=true -Dkwemu-fuse=true \
+            -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all
