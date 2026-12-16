@@ -912,3 +912,40 @@ test "a64 jit: BRK, HVC, UDF and unallocated words in compiled code are handed b
         }
     }
 }
+
+test "a64 jit: use every slot before evicting, including the upper half of the dense pool" {
+    if (!jc.enabled or !@import("kwemu_options").jit_dense) return;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const st = jitStats(&m);
+    st.region_max = 1;
+    st.threshold = 1;
+    // Each two-instruction block returns its index. The last one is on
+    // an extra page so it forces a replacement after a full cache hit pass.
+    const base = 0x10000;
+    for (0..jc.npool / 512) |page| {
+        var words: [1024]u32 = undefined;
+        for (0..512) |i| {
+            const id: u32 = @intCast(page * 512 + i);
+            words[2 * i] = 0xd280_0000 | (id << 5); // movz x0, #id
+            words[2 * i + 1] = svc;
+        }
+        m.code(base + 4096 * page, &words);
+    }
+    const last = base + 8 * jc.npool;
+    m.code(last, &.{ movz_x0_7, svc });
+    for (0..2) |_| {
+        for (0..jc.npool) |i| {
+            m.regs.pc = base + 8 * i;
+            try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+            try t.expectEqual(@as(u64, i), m.regs.x[0]);
+        }
+        try t.expectEqual(@as(u64, jc.npool), st.compiles);
+        try t.expectEqual(@as(u64, 0), st.evictions);
+    }
+    m.regs.pc = last;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+    try t.expectEqual(@as(u64, 7), m.regs.x[0]);
+    try t.expectEqual(@as(u64, 1), st.evictions);
+    try t.expectEqual(@as(u64, 4 * jc.npool + 2), m.cpu.icount);
+}

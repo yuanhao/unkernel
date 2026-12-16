@@ -88,7 +88,10 @@ pub inline fn interactionShift() u5 {
 }
 
 /// Table slots (stub functions) owned by kwemu.
-pub const npool = 1024;
+// Each slot uses 16 bytes plus two u16s per region member. With
+// four members, 2048 slots need 64 KiB instead of the usual 80 KiB.
+// Only the bookkeeping fits in this budget. Live host code may grow.
+pub const npool = if (options.jit_dense) 2048 else 1024;
 /// Module emit buffer.
 pub const buf_size = 32 * 1024;
 /// Largest `jl` passed in (keeps `jl << 8` in 63 bits).
@@ -170,7 +173,7 @@ pub var simd_ok: bool = false;
 /// like `table_ok`.
 pub var fma_ok: bool = false;
 /// Most blocks in one compiled region (see "regions" below).
-pub const max_members = 16;
+pub const max_members = if (options.jit_dense) 4 else 16;
 /// A region compiled for a page also takes the blocks of that page that have
 /// counted at least threshold >> warm_shift towards the compile threshold
 /// (`pageWarm`).

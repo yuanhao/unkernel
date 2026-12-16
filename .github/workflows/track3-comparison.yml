@@ -78,14 +78,13 @@ jobs:
           kernel/build.sh toolchain
           pnpm install --frozen-lockfile
           kernel/build.sh datadisk
-      - name: Build paired UP and SMP kernels and run kwtest
+      - name: Build UP and SMP kernels and run kwtest
         run: |
           mkdir -p comparison
-          for variant in combined interactive; do
-            export KWEMU_INTERACTIVE=false
-            if [[ "$variant" = interactive ]]; then
-              export KWEMU_INTERACTIVE=true
-            fi
+          for variant in combined interactive dense; do
+            export KWEMU_INTERACTIVE=true KWEMU_JIT_DENSE=false
+            if [[ "$variant" = combined ]]; then export KWEMU_INTERACTIVE=false; fi
+            if [[ "$variant" = dense ]]; then export KWEMU_JIT_DENSE=true; fi
             kernel/build.sh kernel
             kernel/build.sh smp
             # Match the standard base image. Keep the tests in a separate cpio.
@@ -104,13 +103,17 @@ jobs:
             const m = new WebAssembly.Module(bytes);
             const hint = WebAssembly.Module.exports(m).some(e => e.kind === "function" && e.name === "kw_set_interactive");
             console.log(process.argv[3], bytes === up ? "UP" : "SMP", "interaction hint", hint);
-            assert.equal(hint, process.argv[3] === "interactive");
+            assert.equal(hint, process.argv[3] !== "combined");
           }
           JS
             cp "$bundle" "comparison/$variant.wasm"
           done
           if cmp -s comparison/combined.wasm comparison/interactive.wasm; then
             echo "Both bundle builds are identical"
+            exit 1
+          fi
+          if cmp -s comparison/interactive.wasm comparison/dense.wasm; then
+            echo "Changing the JIT pool had no effect on the bundle"
             exit 1
           fi
           (cd comparison && sha256sum *.wasm > SHA256SUMS)
@@ -123,7 +126,7 @@ jobs:
 
       - name: Run SDK interaction tests on both kernels and verify Linux filename support
         run: |
-          for variant in combined interactive; do
+          for variant in combined interactive dense; do
             SOURCE_BUNDLE="$PWD/comparison/$variant.wasm" node --test test/track3/interaction.test.mjs
           done
           UNKERNEL_TEST_KERNEL="$PWD/comparison/interactive.wasm" node --test --test-name-pattern='vm.mount\(\) and unmount' test/api.test.ts
@@ -168,5 +171,5 @@ jobs:
         run: |
           zig build test -Dkwemu-jit=true -Dkwemu-atomics=true -Dkwemu-interactive=true \
             -Dkwemu-jit-threshold=262144 -Dkwemu-predecode=true -Dkwemu-fuse=true \
-            -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
+            -Dkwemu-jit-dense=true -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
           grep -q '= qemu' cpu.log

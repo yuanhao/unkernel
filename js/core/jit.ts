@@ -86,7 +86,7 @@ export interface JitStats {
 	compiled: number;
 	/** Compiled blocks currently installed (compiled - freed). */
 	live: number;
-	/** Most blocks installed at once (kwemu's pool has 1024 slots). */
+	/** Most blocks installed at once (per CPU, 1024 slots by default, 2048 with kwemu-jit-dense). */
 	maxLive: number;
 	/** Slots kwemu released (block overwritten, evicted or cache reset). */
 	freed: number;

@@ -175,7 +175,8 @@ a patch re-export.
   part of the ABI version (a host takes a missing `flags` argument of
   `compile` as 0), and the kernel never calls them. Only a kwemu built with
   `-Dkwemu-jit=true` (build.sh's default; `KWEMU_JIT=0` leaves it out)
-  imports them, and it then owns 1024 stub functions in the kernel's
+  imports them, and it then owns 1024 stub functions by default (2048 with
+  `KWEMU_JIT_DENSE=true`) in the kernel's
   exported `__indirect_function_table` (kwemu.md; a64/jit.md). A host
   that returns 0 from `kw_host_jit_caps` gets the interpreter only.
 

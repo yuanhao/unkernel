@@ -200,8 +200,10 @@ while 2^16 was 12% slower and 2^19 (one boot) no better than 2^17. The
 Perl kernels (`work.pl 1`) compile about 1% of their time and moved only
 within their noise (about ±8%).
 
-**Slots.** kwemu owns 1024 stub functions in the function table: no
-table growth and no allocator. A stub returns "handed back at op 0", so
+**Slots.** kwemu owns 1024 stub functions by default. With
+`-Dkwemu-jit-dense=true` and `-Dkwemu-jit-region=4` or less, 2048 fit
+by reserving fewer member records. More compiled host code may stay live.
+The table needs no growth or allocator. A stub returns "handed back at op 0", so
 an empty slot is harmless. When all are in use a clock (second chance)
 evicts one. Slots are freed only from `run` between entries, never from
 inside compiled code. `kw_cpu_init` forgets slots without freeing them,
@@ -418,7 +420,7 @@ These imports exist only with `-Dkwemu-jit`. The kernel host is
 | `kw_host_jit_compile(ptr, len, slot, flags) -> i32` | Compile the module at `ptr` (imports `env.memory`, maybe `env.table`, exports `f`) synchronously with `new WebAssembly.Module` and `table.set` its `f` into `slot` (a BigInt for table64). 0 = installed, < 0 = failed (slot untouched, that block is never compiled), > 0 = installed, and the threshold of blocks decoded from now on is the built-in one times 2^(result - 1), at most one step up (`jit.ts`: 2 while its compiles are slow, else 1; kwemu.md When; the test host always 0). `flags` bit 0: `f(0, 0, 0, 0)` returns at once, and the host calls it once so V8 compiles it inside the compile window. |
 | `kw_host_jit_free(slot)` | Put back the stub that was there before the first compile, and drop the module. |
 
-kwemu's 1024 stubs are the last 1024 entries of the kernel's exported
+By default, kwemu's 1024 stubs are the last 1024 entries of the kernel's exported
 `__indirect_function_table`, distinct in `vmlinux` and after the Binaryen
 lowering: check that again after changing link flags or Binaryen passes.
 `jit.ts` installs only into existing non-null slots, restores only slots

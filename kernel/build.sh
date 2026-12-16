@@ -96,6 +96,7 @@
 #                  kernel then imports no unkernel.kw_host_jit_*; ignored with KWEMU=).
 #                  Default 1
 #   KWEMU_PREDECODE=true  revalidate remaps and reclaim still-intact decoded blocks (JIT only)
+#   KWEMU_JIT_DENSE=true    use 2048 JIT slots with KWEMU_JIT_REGION <= 4
 #   KWEMU_INTERACTIVE=true  enable the optional kw_set_interactive host hint (off until set)
 #   KWEMU_FUSE=true       dispatch adjacent flag-setting ops and B.cond side exits together
 #   KWEMU_JIT_THRESHOLD=262144  delay compilation (default 131072)
@@ -283,6 +284,7 @@ kwemu_obj() {
 		flags+=("-Dkwemu-predecode=${KWEMU_PREDECODE:-false}")
 		flags+=("-Dkwemu-interactive=${KWEMU_INTERACTIVE:-false}")
 		flags+=("-Dkwemu-fuse=${KWEMU_FUSE:-false}")
+		flags+=("-Dkwemu-jit-dense=${KWEMU_JIT_DENSE:-false}")
 		flags+=("-Dkwemu-jit-region=${KWEMU_JIT_REGION:-16}")
 		flags+=("-Dkwemu-jit-targets=${KWEMU_JIT_TARGETS:-16}")
 		flags+=("-Dkwemu-jit-narrow=${KWEMU_JIT_NARROW:-false}")
@@ -326,7 +328,7 @@ kernel_stamps() {
 			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
 			echo "zig $("${zig:-zig}" version 2>/dev/null) jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
 			echo "interactive ${KWEMU_INTERACTIVE:-false} predecode ${KWEMU_PREDECODE:-false} fuse ${KWEMU_FUSE:-false} threshold ${KWEMU_JIT_THRESHOLD:-131072}"
-			echo "region ${KWEMU_JIT_REGION:-16} targets ${KWEMU_JIT_TARGETS:-16} narrow ${KWEMU_JIT_NARROW:-false}"
+			echo "region ${KWEMU_JIT_REGION:-16} dense ${KWEMU_JIT_DENSE:-false} targets ${KWEMU_JIT_TARGETS:-16} narrow ${KWEMU_JIT_NARROW:-false}"
 		} | sha256sum | cut -c1-12
 	)"
 	when="$({
