@@ -25,7 +25,7 @@ import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { FetchInit } from "./load.ts";
-import type { BootProgress, InstanceStats } from "./instance.ts";
+import type { BootProgress, InstanceStats, InteractionLevel } from "./instance.ts";
 import type { KernelSnapshot } from "./snapshot.ts";
 import type { ProfileOptions, ProfileReport } from "./profile.ts";
 
@@ -166,6 +166,7 @@ export interface WorkerExit {
 export type ToWorker =
 	| { t: "boot"; spec: WorkerBootSpec }
 	| { t: "input"; data: Uint8Array | string }
+	| { t: "interaction"; level: InteractionLevel }
 	| { t: "resize"; cols: number; rows: number }
 	| { t: "sync"; id: number; timeout?: number }
 	| { t: "stop"; code?: number; reason?: string }

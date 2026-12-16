@@ -603,6 +603,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			done?.(msg.reply);
 			break;
 		}
+		case "interaction":
+			instance?.setInteractionHint(msg.level);
+			break;
 		case "resize":
 			instance?.resize(msg.cols, msg.rows);
 			break;

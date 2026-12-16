@@ -55,7 +55,7 @@ export type { ProfileCpu, ProfileFile, ProfileFileReader, ProfileOptions, Profil
 export { MAX_CPUS } from "./cpu.ts";
 export type { CpuLimit, CpuLimitReason } from "./cpu.ts";
 export { KernelInstance } from "./instance.ts";
-export type { BootProgress, CreateKernelOptions, InstanceStats, KernelHandle, VsockOption, WorkerOption } from "./instance.ts";
+export type { BootProgress, CreateKernelOptions, InstanceStats, InteractionLevel, KernelHandle, VsockOption, WorkerOption } from "./instance.ts";
 export { VSOCK_GUEST_CID, VSOCK_HEADER_SIZE, VSOCK_HOST_CID, VsockDevice, VsockError, VsockHost, decodeVsockHeader, encodeVsockPacket } from "./vsock.ts";
 export type { Vsock, VsockConnection, VsockDeviceOptions, VsockDeviceStats, VsockHeader, VsockHostOptions, VsockListener, VsockStats } from "./vsock.ts";
 export { PtyError, TTY_DETACH_TIMEOUT, TTY_FEATURE_CONNECT, TTY_FEATURE_DETACH, TTY_FEATURE_PIPES, TTY_FEATURE_USER, TTY_PORT, TTY_SIGNALS, TTY_VERSION, TtyFrameParser, attachPty, connectGuest, encodeTtyAttach, encodeTtyFrame, encodeTtyOpen, encodeTtyResize, execSubprocess, spawnPty, spawnSubprocess } from "./tty.ts";

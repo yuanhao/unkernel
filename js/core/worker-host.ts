@@ -36,7 +36,7 @@ import type { VaHost } from "./va.ts";
 import type { GpuRenderer } from "./gl-gpu.ts";
 import { CameraBridge, FrameClient, RemoteEvdev, SoundBridge, SoundInBridge } from "./worker-devices.ts";
 import { SharedOwner, newSharedControl, sharedMemoryAvailable, type KernelTransport } from "./worker-shared.ts";
-import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";
+import type { CreateKernelOptions, InstanceStats, InteractionLevel, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";
 import type { ExitResult } from "./kernel.ts";
 import type { ProfileReport } from "./profile.ts";
 import { moduleIsMemory64 } from "./kernel.ts";
@@ -769,6 +769,11 @@ export class WorkerKernel implements KernelHandle {
 		return (this.#input ??= new WritableStream<Uint8Array | string>({
 			write: (chunk) => this.write(chunk),
 		}));
+	}
+
+	/** See KernelHandle.setInteractionHint(). */
+	setInteractionHint(level: InteractionLevel): void {
+		if (!this.#result) this.#endpoint.post({ t: "interaction", level });
 	}
 
 	/** Set the console window size; the guest's foreground process gets SIGWINCH. */

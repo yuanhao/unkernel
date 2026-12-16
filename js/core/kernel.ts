@@ -1466,6 +1466,9 @@ export class Kernel {
 		this.retFromFork = WebAssembly.promising(ex.ret_from_fork as (...args: unknown[]) => unknown) as Kernel["retFromFork"];
 		if (restore) {
 			this.loadSnapshot(restore);
+			// The VM may have been saved during an input burst. The new
+			// host hasn't requested faster JIT admission yet.
+			if (typeof ex.kw_set_interactive === "function") ex.kw_set_interactive(0);
 			// The memory holds it now: the Kernel does not keep the snapshot (nor the caller's config changed).
 			this.restored = true;
 			this.opts = { ...this.opts, restore: undefined };

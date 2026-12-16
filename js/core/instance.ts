@@ -548,6 +548,9 @@ export interface Platform {
 	tailscale?: () => Promise<typeof import("./tailscale/client.ts")>;
 }
 
+/** The JIT admission multiplier is two to the power of this level. */
+export type InteractionLevel = 0 | 1 | 2 | 3 | 4;
+
 /**
  * A running kernel, wherever it runs: KernelInstance (on this thread) and
  * WorkerKernel (in a worker) both have this surface.
@@ -567,6 +570,13 @@ export interface KernelHandle {
 	write(data: Uint8Array | string): void;
 	/** Console input as a stream. */
 	readonly input: WritableStream<Uint8Array | string>;
+	/**
+	 * Advise the ARM64 JIT to promote hot blocks sooner. 0 restores the
+	 * normal admission rate, 1..4 scale it by 2, 4, 8 or 16. Call once at
+	 * the start of an interaction and reset on idle. VM-wide. Kernels
+	 * without KWEMU_INTERACTIVE ignore this hint.
+	 */
+	setInteractionHint(level: InteractionLevel): void;
 	/** Set the console window size; the guest's foreground process gets SIGWINCH. */
 	resize(cols: number, rows: number): void;
 	/** Ask the guest to sync its file systems and disks; true once persistent disks have flushed. */
@@ -1058,6 +1068,12 @@ export class KernelInstance implements KernelHandle {
 		return (this.#input ??= new WritableStream<Uint8Array | string>({
 			write: (chunk) => this.write(chunk),
 		}));
+	}
+
+	/** See KernelHandle.setInteractionHint(). */
+	setInteractionHint(level: InteractionLevel): void {
+		const set = this.kernel.exports?.kw_set_interactive;
+		if (typeof set === "function" && !this.kernel.result && Number.isInteger(level) && level >= 0 && level <= 4) set(level);
 	}
 
 	/** Set the console window size; the guest's foreground process gets SIGWINCH. */
