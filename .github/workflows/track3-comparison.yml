@@ -55,6 +55,14 @@ jobs:
       - name: Check prerequisites
         run: ./setup.sh --check
 
+      - name: Verify the test initramfs before building LLVM
+        run: |
+          # Alpine retired r31. Match upstream c62cd441 on this runner only.
+          sed -i -e 's/busybox-static-1.37.0-r31.apk/busybox-static-1.37.0-r32.apk/' \
+            -e 's/965777e06b94bf11981d5f4ecdfcd577879f4b0dda544294d1dd3f72b217bc75/677be92640c267bb276d96701dbda9c771fcfea7a08a8b7b43d3b2c67e520834/' guest/base/pins.sh
+          KW_RELEASE=1 guest/build.sh base
+          test -s vendor/build/initramfs/base-test.cpio
+
       - name: Build patched linker and dependencies
         run: |
           kernel/build.sh toolchain
