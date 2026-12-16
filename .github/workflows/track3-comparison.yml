@@ -13,7 +13,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compare:
-    if: github.repository == 'yuanhao/unkernel'
+    # A [cpu-only] push rechecks the interpreter without rebuilding the
+    # identical Linux kernels, e.g. after changing the reference tool.
+    if: github.repository == 'yuanhao/unkernel' && !contains(github.event.head_commit.message, '[cpu-only]')
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     defaults:
@@ -42,7 +44,7 @@ jobs:
           apt_opts=(-o "Dir::Etc::sourceparts=$sources" -o Acquire::Retries=3)
           sudo apt-get "${apt_opts[@]}" update -q
           sudo apt-get "${apt_opts[@]}" install -y -q --no-install-recommends \
-            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config qemu-user
+            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -126,8 +128,45 @@ jobs:
           done
           UNKERNEL_TEST_KERNEL="$PWD/comparison/interactive.wasm" node --test --test-name-pattern='vm.mount\(\) and unmount' test/api.test.ts
 
+
+  cpu:
+    if: github.repository == 'yuanhao/unkernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Get the static QEMU 10.2 user emulator from signed Ubuntu 26.04 metadata
+        run: |
+          cd "$RUNNER_TEMP"
+          echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu resolute universe" > reference.list
+          opts=(-o "Dir::Etc::sourcelist=$PWD/reference.list" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${opts[@]}" update -q
+          apt-get "${opts[@]}" download qemu-user
+          dpkg-deb -x qemu-user_*.deb reference
+          qemu="$PWD/reference/usr/bin/qemu-aarch64"
+          "$qemu" --version | tee version.log
+          grep -F 'version 10.2.' version.log
+          echo "QEMU_AARCH64=$qemu" >> "$GITHUB_ENV"
+      - name: Test the input controller and JIT host
+        run: node --test test/track3/interaction.test.mjs test/jit.test.ts
       - name: Check the interactive interpreter against QEMU and the internal reference
         run: |
           zig build test -Dkwemu-jit=true -Dkwemu-atomics=true -Dkwemu-interactive=true \
             -Dkwemu-jit-threshold=262144 -Dkwemu-predecode=true -Dkwemu-fuse=true \
-            -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all
+            -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
+          grep -q '= qemu' cpu.log
