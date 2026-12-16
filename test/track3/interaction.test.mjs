@@ -58,7 +58,7 @@ test("trusted keys extend a burst until idle, blur or detach", () => {
 		addEventListener: (key, fn) => handlers.set(key, fn),
 		removeEventListener: (key, fn) => { if (handlers.get(key) === fn) handlers.delete(key); },
 		clearTimeout: (id) => pending.delete(id),
-		setTimeout(fn, ms) { assert.equal(ms, 1800); pending.set(++seq, fn); return seq; },
+		setTimeout(fn, ms) { pending.set(++seq, { fn, ms }); return seq; },
 	};
 	const detach = trackInput(target, (n) => levels.push(n));
 	const key = () => handlers.get("keydown")({ isTrusted: true });
@@ -67,14 +67,27 @@ test("trusted keys extend a burst until idle, blur or detach", () => {
 	key();
 	key();
 	assert.deepEqual(levels, [3]);
-	assert.deepEqual([...pending.keys()], [2]);
-	pending.get(2)();
+	const fire = (ms) => {
+		const [id, job] = [...pending].find(([, v]) => v.ms === ms);
+		pending.delete(id);
+		job.fn();
+	};
+	assert.deepEqual([...pending.keys()], [1, 3]);
+	fire(2200);
+	key();
+	assert.deepEqual(levels, [3, 2]);
+	assert.equal(pending.size, 1);
+	fire(1800);
+	key();
+	fire(1800);
+	assert.equal(pending.size, 0);
 	key();
 	handlers.get("blur")();
+	assert.equal(pending.size, 0);
 	key();
 	detach();
 	detach();
-	assert.deepEqual(levels, [3, 0, 3, 0, 3, 0]);
+	assert.deepEqual(levels, [3, 2, 0, 3, 0, 3, 0, 3, 0]);
 	assert.equal(handlers.size, 0);
 	assert.equal(pending.size, 0);
 });
