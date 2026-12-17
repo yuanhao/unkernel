@@ -765,6 +765,66 @@ fn crossCpuInsideRun() !void {
 
 // ---- exactness -------------------------------------------------------------------
 
+test "a64 tier: precise fault in the second pair of a run" {
+    for ([_]u32{ 0xa900_0000, 0xa940_0000 }) |pair| {
+        var tiered = try Machine.init(t.allocator);
+        defer tiered.deinit();
+        var reference = try Machine.init(t.allocator);
+        defer reference.deinit();
+        for ([_]*Machine{ &tiered, &reference }) |m| {
+            m.mapData(0x40000, 1);
+            // x2,x3 at [x0], then x4,x5 at [x0,#16]. Only the last
+            // eight bytes are unmapped. No partial register or memory
+            // writes from the second operation are allowed.
+            m.code(0x10000, &.{ pair | 0x0c02, pair | 0x11404, pair | 0x0c02, A.svc });
+            m.regs.x[0] = 0x40fe8;
+            for (2..6) |i| m.regs.x[i] = 0x100 + i;
+            @memset(m.at(0x40fe8)[0..24], 0x55);
+        }
+        try expectEv(&reference, mach.EV_FAULT, reference.runRef(100));
+        try expectEv(&tiered, mach.EV_FAULT, tiered.run(100));
+        try t.expectEqual(@as(u64, 0x10004), tiered.regs.pc);
+        try t.expectEqual(@as(u64, 1), tiered.cpu.icount);
+        try t.expectEqual(reference.cpu.ev.addr, tiered.cpu.ev.addr);
+        try t.expectEqual(reference.cpu.budget, tiered.cpu.budget);
+        try t.expectEqualSlices(u64, &reference.regs.x, &tiered.regs.x);
+        try t.expectEqualSlices(u8, reference.at(0x40fe8)[0..24], tiered.at(0x40fe8)[0..24]);
+    }
+}
+
+test "a64 tier: first store pair replaces the next store in a run" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.map(0x10000, m.frame(), R | W | X);
+    const words = [_]u32{ 0xa900_0c02, 0xa900_1424, A.svc };
+    @memcpy(m.at(0x10000)[0 .. words.len * 4], std.mem.sliceAsBytes(&words));
+    m.regs.pc = 0x10000;
+    m.regs.x[0] = 0x10004;
+    m.regs.x[1] = 0x50000; // running the stale second store would fault
+    m.regs.x[2] = (@as(u64, A.svc) << 32) | A.addi(6, 6, 1);
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+    try t.expectEqual(@as(u64, 1), m.regs.x[6]);
+    try t.expectEqual(@as(u64, 3), m.cpu.icount);
+}
+
+test "a64 tier: dependent move runs preserve width and exact budgets" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    // mov x1,x0 / mov w2,w1 / mov x3,x2 / svc
+    m.code(0x10000, &.{ 0xaa00_03e1, 0x2a01_03e2, 0xaa02_03e3, A.svc });
+    for (1..5) |limit| {
+        m.regs.pc = 0x10000;
+        m.regs.x[0] = 0x1234_5678_89ab_cdef;
+        @memset(m.regs.x[1..4], 0);
+        const before = m.cpu.icount;
+        try expectEv(&m, if (limit == 4) mach.EV_SYSCALL else mach.EV_BUDGET, m.run(limit));
+        try t.expectEqual(before + limit, m.cpu.icount);
+        try t.expectEqual(m.regs.x[0], m.regs.x[1]);
+        try t.expectEqual(@as(u64, if (limit >= 2) 0x89ab_cdef else 0), m.regs.x[2]);
+        try t.expectEqual(@as(u64, if (limit >= 3) 0x89ab_cdef else 0), m.regs.x[3]);
+    }
+}
+
 test "a64 tier: a fault in the middle of a block is precise" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();

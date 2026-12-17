@@ -716,6 +716,20 @@ pub fn runOps(o0: [*]const Op, x: [*]u64, cpu: *Cpu, end_pc: u64, pc0: u64, n: u
                     const g = &cpu.priv.stats.jit.hb_gen;
                     if (h != .goto) g[@intCast(g[tier.Ax.cur])] += 1;
                 }
+                if (@import("kwemu_options").runs and !kwemu.stats_on and
+                    (h == .ldp64 or h == .stp64 or h == .mov))
+                {
+                    // These are never terminators. A continuing op has a
+                    // successor, possibly a synthetic goto. Advance only
+                    // after success so faults and code writes still report
+                    // the exact slot, even on a mid-block JIT hand-back.
+                    while (true) {
+                        const step = doOp(h, w, o, x, cpu, end_pc);
+                        if (step != .cont or o[1].h != h) break :blk step;
+                        o += 1;
+                        w = word(o);
+                    }
+                }
                 const next = doOp(h, w, o, x, cpu, end_pc);
                 if (@import("kwemu_options").fuse and !kwemu.stats_on and (h == .adds_i or h == .adds_rr)) {
                     // Both operations always have a successor. Leave the
