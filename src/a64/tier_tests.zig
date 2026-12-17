@@ -825,6 +825,40 @@ test "a64 tier: dependent move runs preserve width and exact budgets" {
     }
 }
 
+test "a64 tier: scalar D loads clear high bits and fault at the exact slot" {
+    var tiered = try Machine.init(t.allocator);
+    defer tiered.deinit();
+    var reference = try Machine.init(t.allocator);
+    defer reference.deinit();
+    for ([_]*Machine{ &tiered, &reference }) |m| {
+        m.mapData(0x40000, 1);
+        m.code(0x10000, &.{
+            0xfd40_0000, // ldr d0, [x0] (cold)
+            0xfd40_0401, // ldr d1, [x0,#8]
+            0xfc64_6802, // ldr d2, [x0,x4]
+            0xfd40_00a3, // ldr d3, [x5] (second page unmapped)
+            A.svc,
+        });
+        m.regs.x[0] = 0x40fe0;
+        m.regs.x[4] = 8;
+        m.regs.x[5] = 0x40ffc;
+        @memset(m.regs.v[0..4], std.math.maxInt(u128));
+        std.mem.writeInt(u64, m.at(0x40fe0)[0..8], 0x1111, .little);
+        std.mem.writeInt(u64, m.at(0x40fe8)[0..8], 0x2222, .little);
+    }
+    try expectEv(&reference, mach.EV_FAULT, reference.runRef(100));
+    try expectEv(&tiered, mach.EV_FAULT, tiered.run(100));
+    try t.expectEqual(@as(u64, 0x1000c), tiered.regs.pc);
+    try t.expectEqual(@as(u64, 3), tiered.cpu.icount);
+    try t.expectEqual(reference.cpu.ev.addr, tiered.cpu.ev.addr);
+    try t.expectEqual(reference.cpu.budget, tiered.cpu.budget);
+    try t.expectEqualSlices(u128, &reference.regs.v, &tiered.regs.v);
+    try t.expectEqual(@as(u128, 0x1111), tiered.regs.v[0]);
+    try t.expectEqual(@as(u128, 0x2222), tiered.regs.v[1]);
+    try t.expectEqual(@as(u128, 0x2222), tiered.regs.v[2]);
+    try t.expectEqual(std.math.maxInt(u128), tiered.regs.v[3]);
+}
+
 test "a64 tier: a fault in the middle of a block is precise" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();

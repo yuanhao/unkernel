@@ -166,5 +166,5 @@ jobs:
         run: |
           zig build test -Dkwemu-jit=true -Dkwemu-atomics=true -Dkwemu-interactive=true \
             -Dkwemu-jit-threshold=262144 -Dkwemu-predecode=true -Dkwemu-fuse=true \
-            -Dkwemu-runs=true -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
+            -Dkwemu-runs=false -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
           grep -q '= qemu' cpu.log

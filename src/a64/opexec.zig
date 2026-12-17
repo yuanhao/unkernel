@@ -273,6 +273,22 @@ pub fn jitFp(x: u64, cpu: u64, raw: u64, pc: u64) callconv(.c) u64 {
     return 0;
 }
 
+// Keep the frequent scalar D loads on a single read-TLB hit. A miss
+// returns before any effect and ldrV handles it in the usual order.
+inline fn tryLdrD(w: u64, imm: u64, x: [*]u64, cpu: *Cpu) bool {
+    if (sh(w, 4) != 3) return false;
+    const offset = switch (fld(w, 5)) {
+        0 => imm,
+        2 => op2(slot(x, w, 3).*, sh(w, 6), sh(w, 7), imm),
+        else => return false,
+    };
+    const addr = cpu.readFast(slot(x, w, 2).* +% offset, 8) orelse return false;
+    const d: [*]u64 = @ptrCast(slot(x, w, 1));
+    d[0] = Cpu.hostRead(u64, addr);
+    d[1] = 0;
+    return true;
+}
+
 noinline fn ldrV(cpu: *Cpu, x: [*]u64, w: u64, imm: u64) Next {
     const b = slot(x, w, 2);
     const base = b.*;
@@ -559,7 +575,10 @@ pub inline fn doOp(comptime h: H, w: u64, o: [*]const Op, x: [*]u64, cpu: *Cpu, 
             if (wb) b.* = base +% imm;
             return stored(r);
         },
-        .ldr_v => return ldrV(cpu, x, w, imm),
+        .ldr_v => {
+            if (tryLdrD(w, imm, x, cpu)) return .cont;
+            return ldrV(cpu, x, w, imm);
+        },
         .rev1 => {
             rev1(x, w);
             return .cont;

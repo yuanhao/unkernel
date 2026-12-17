@@ -508,6 +508,9 @@ pub fn Fmt(comptime B: type) type {
                 if (isZero(c)) return if (neg(c) == ps) c else rmZeroSign(rm);
                 return c;
             }
+            // With finite nonzero factors, adding either signed zero
+            // cannot change the exact product, its rounding or its flags.
+            if (B == u64 and isZero(c)) return mul(a, b, rm, fl);
             if (B == u32 and rm == RNE) {
                 if (fma32Fast(a, b, c, fl)) |r| return r;
             }
@@ -592,6 +595,13 @@ pub fn Fmt(comptime B: type) type {
             const sb = sh - z;
             const sa = sh - sb;
             const sl = (z - sa) + (p - sb);
+            // With these exponent bounds, an exact product plus z can
+            // only round on addition. Cancellation gives zero or a
+            // normal number. TwoSum already computed the rounding error.
+            if (pl == 0) {
+                if (sl != 0) fl.* |= NX;
+                return @bitCast(sh);
+            }
             // v = RO(sl + pl)
             var u = sl + pl;
             const ub = u - sl;
@@ -1080,6 +1090,66 @@ test "fpu: directed rounding brackets the RNE result (incl. subnormal/overflow r
                     if (!ok) {
                         std.debug.print("{s} {s} {x} {x} {x}: {any} flags {any}\n", .{ @typeName(T), op, x, y, z, r, fl });
                         return error.TestUnexpectedResult;
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "fpu: short products and cancellation preserve fma result and sticky flags" {
+    // Includes both sides of the 53-bit threshold, products with exact
+    // cancellation and signed zeros, and powers of two with even exponents.
+    var prng = std.Random.DefaultPrng.init(18436);
+    const rnd = prng.random();
+    for (0..100_000) |i| {
+        const ma = rnd.uintLessThan(u6, 53);
+        const mbits: u6 = @intCast(@min(52, 52 + i % 3 - ma));
+        const full: u64 = 0x000f_ffff_ffff_ffff;
+        const sa: u64 = if (i & 1 == 0) 0 else 1 << 63;
+        const sb: u64 = if (i & 2 == 0) 0 else 1 << 63;
+        const ex: u64 = 723 + rnd.uintLessThan(u64, 601);
+        const ey: u64 = 723 + rnd.uintLessThan(u64, 601);
+        const a = sa | (ex << 52) | (rnd.int(u64) & full & (~@as(u64, 0) << ma));
+        const b = sb | (ey << 52) | (rnd.int(u64) & full & (~@as(u64, 0) << mbits));
+        const p = bits64(@as(f64, @bitCast(a)) * @as(f64, @bitCast(b)));
+        const z: u64 = switch (i % 7) {
+            0 => sa,
+            1 => p ^ (1 << 63),
+            2 => (p ^ (1 << 63)) + 1,
+            3 => (p & 0x7ff0_0000_0000_0000) - (53 << 52),
+            4 => bits64(-1.0),
+            5 => 1,
+            else => (rnd.int(u64) & full) | (ey << 52),
+        };
+        const mode: u32 = if (i % 7 == 0) @intCast(i % 5) else RNE;
+        var got_flags: u32 = NV;
+        var want_flags: u32 = NV;
+        const want = F64.fmaSlow(a, b, z, mode, &want_flags);
+        const got = F64.fma(a, b, z, mode, &got_flags);
+        try tst.expectEqual(want, got);
+        try tst.expectEqual(want_flags, got_flags);
+    }
+}
+
+test "fpu: signed zero addends at product exponent boundaries" {
+    const values = [_]u64{
+        1,           0x000f_ffff_ffff_ffff, 0x0010_0000_0000_0000,
+        bits64(0.5), bits64(1.0),           bits64(1.0 + 0x1p-52),
+        bits64(2.0), 0x7fef_ffff_ffff_ffff,
+    };
+    for (values) |a| {
+        for (values) |b| {
+            for (0..5) |i| {
+                const rm: u32 = @intCast(i);
+                for ([_]u64{ 0, 1 << 63 }) |sign| {
+                    for ([_]u64{ 0, 1 << 63 }) |z| {
+                        var want_flags: u32 = 0;
+                        var got_flags: u32 = 0;
+                        const want = F64.fmaSlow(a | sign, b, z, rm, &want_flags);
+                        const got = F64.fma(a | sign, b, z, rm, &got_flags);
+                        try tst.expectEqual(want, got);
+                        try tst.expectEqual(want_flags, got_flags);
                     }
                 }
             }
