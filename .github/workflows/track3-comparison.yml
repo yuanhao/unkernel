@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Yuanhao Li
 # Test both kernel modes on the comparison branch only. No publishing.
 name: Track 3 comparison
+run-name: Compare ARM64 early exits at ${{ github.sha }}
 on:
   push:
     branches: [codex/track3-chromium]
