@@ -282,6 +282,7 @@ kwemu_obj() {
 		# (also after a `zig build` or `zig build test` without the JIT option).
 		need_zig
 		flags+=("-Dkwemu-jit-threshold=${KWEMU_JIT_THRESHOLD:-131072}")
+		flags+=("-Dkwemu-learn-exit=${KWEMU_LEARN_EXIT:-false}")
 		flags+=("-Dkwemu-predecode=${KWEMU_PREDECODE:-false}")
 		flags+=("-Dkwemu-interactive=${KWEMU_INTERACTIVE:-false}")
 		flags+=("-Dkwemu-runs=${KWEMU_RUNS:-false}")
@@ -329,7 +330,7 @@ kernel_stamps() {
 			(cd "$ksrc" && git --no-optional-locks ls-files -z -o --exclude-standard | xargs -0r sha256sum)
 			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
 			echo "zig $("${zig:-zig}" version 2>/dev/null) jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
-			echo "interactive ${KWEMU_INTERACTIVE:-false} predecode ${KWEMU_PREDECODE:-false} fuse ${KWEMU_FUSE:-false} runs ${KWEMU_RUNS:-false} threshold ${KWEMU_JIT_THRESHOLD:-131072}"
+			echo "interactive ${KWEMU_INTERACTIVE:-false} learn_exit ${KWEMU_LEARN_EXIT:-false} predecode ${KWEMU_PREDECODE:-false} fuse ${KWEMU_FUSE:-false} runs ${KWEMU_RUNS:-false} threshold ${KWEMU_JIT_THRESHOLD:-131072}"
 			echo "region ${KWEMU_JIT_REGION:-16} dense ${KWEMU_JIT_DENSE:-false} targets ${KWEMU_JIT_TARGETS:-16} narrow ${KWEMU_JIT_NARROW:-false}"
 		} | sha256sum | cut -c1-12
 	)"

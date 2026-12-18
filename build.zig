@@ -44,6 +44,7 @@ pub fn build(b: *std.Build) void {
     const jit_threshold = b.option(u32, "kwemu-jit-threshold", "kwemu: retired instructions in a block before it is compiled (default: 131072)") orelse 1 << 17;
     const jit_targets = b.option(u32, "kwemu-jit-targets", "kwemu: max inline JIT targets per indirect branch (default 16)") orelse 16;
     if (jit_targets > 16) @panic("kwemu-jit-targets must be 0..16");
+    const learn_exit = b.option(bool, "kwemu-learn-exit", "A64: use early side exits to bound future decodes") orelse false;
     const predecode = b.option(bool, "kwemu-predecode", "kwemu: revalidate A64 remaps and reuse intact ops from the previous nursery (JIT builds)") orelse false;
     const interactive = b.option(bool, "kwemu-interactive", "kwemu: allow the host to accelerate JIT admission during interaction") orelse false;
     const runs = b.option(bool, "kwemu-runs", "kwemu: interpret A64 paired load, paired store and move runs with one dispatch") orelse false;
@@ -69,8 +70,8 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, learn_exit, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, jit_region, jit_dense, jit_narrow, jit_targets, predecode, learn_exit, fuse, runs, interactive, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -287,7 +288,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, predecode: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, jit_region: u32, jit_dense: bool, jit_narrow: bool, jit_targets: u32, predecode: bool, learn_exit: bool, fuse: bool, runs: bool, interactive: bool, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -295,6 +296,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "stats", stats);
     o.addOption(bool, "jit", jit);
     o.addOption(u32, "jit_threshold", jit_threshold);
+    o.addOption(bool, "learn_exit", learn_exit);
     o.addOption(bool, "predecode", predecode);
     o.addOption(bool, "fuse", fuse);
     o.addOption(bool, "runs", runs);

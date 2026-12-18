@@ -34,6 +34,13 @@ const Regs = c.Regs;
 pub const max_block = 64;
 const page_mask: u64 = 0xfff;
 
+// A hint requests a legal terminator at one position. No instruction,
+// mapping or branch direction is trusted, even on a hit. It is harmless
+// for addresses in different processes to choose the same boundary.
+inline fn hintIndex(pc: u64) usize {
+    return @intCast((pc >> 2) & 0x3ffff);
+}
+
 // ---- block hooks (kwemu.Cpu.lookupIn) ------------------------------------------
 
 /// The hooks kwemu's block cache calls for A64 blocks.
@@ -73,6 +80,7 @@ pub const Blocks = struct {
         var cur = pc;
         var end = false;
         var mask: u64 = 0;
+        const stop: usize = if (kwemu.learn_exit) cpu.priv.stop_hint[hintIndex(pc)] ^ 63 else 63;
         while (n < max_block) {
             const inst = Cpu.hostRead(u32, page + (cur & page_mask));
             var d = ops.decode(inst, cur);
@@ -85,7 +93,7 @@ pub const Blocks = struct {
             // and direct branches that stay in this page, except towards
             // the block's own start: those end it, so a loop re-enters it
             // without a lookup (see `run`).
-            if (end and n + 1 < max_block) {
+            if (end and n + 1 < max_block and n != stop) {
                 if (ops.sideExit(d.h())) |hx| {
                     if (d.imm != pc) {
                         d.lo = (d.lo & ~@as(u64, 0xff)) | @intFromEnum(hx);
@@ -407,7 +415,11 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
             if (r.next == .side) {
                 // Side exit after k + 1 instructions: refund the rest.
                 const k = (@intFromPtr(r.op) - @intFromPtr(first)) / @sizeOf(Op);
-                left += blk.ninsn - (k + 1);
+                const unused = blk.ninsn - (k + 1);
+                left += unused;
+                if (kwemu.learn_exit and unused >= 32) {
+                    cpu.priv.stop_hint[hintIndex(blk.pc)] = @as(u8, @intCast(k)) ^ 63;
+                }
             }
             if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .decoded, blk.pc);
             _ = epochCheck(cpu);

@@ -1522,3 +1522,38 @@ test "a64 tier: interaction changes admission without charging extra instruction
     try t.expectEqual(mach.EV_SYSCALL, m.run(2));
     try t.expectEqual(jc.never, cold.jx.st);
 }
+
+test "a64 tier: a costly side exit bounds a later decode without changing either path" {
+    if (!kwemu.learn_exit or options.a64_ref) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    // The test host normally compiles on first use. Exercise the
+    // interpreter that records these exits, including on JIT builds.
+    if (jc.enabled) m.cpu.priv.jit.threshold = jc.never;
+    const pc = 0x10000;
+    var code = [_]u32{A.addi(0, 0, 1)} ** 40;
+    code[2] = A.cbz(1, 37);
+    code[39] = A.svc;
+    m.code(pc, &code);
+    m.regs.pc = pc;
+    m.regs.x[1] = 0;
+    try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, pc)).ninsn);
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+    try t.expectEqual(@as(u64, 2), m.regs.x[0]);
+    m.cpu.resetCache();
+    try t.expectEqual(@as(u16, 3), (try m.cpu.lookupIn(tier.Blocks, pc)).ninsn);
+    m.regs.x[0] = 0;
+    m.regs.x[1] = 1;
+    m.regs.pc = pc;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+    try t.expectEqual(@as(u64, 38), m.regs.x[0]);
+    // Same hint, unrelated code. An ordinary instruction must still run.
+    const other = pc + 0x100000;
+    code[2] = A.addi(0, 0, 1);
+    m.code(other, &code);
+    m.regs.x[0] = 0;
+    m.regs.pc = other;
+    try t.expectEqual(@as(u16, 40), (try m.cpu.lookupIn(tier.Blocks, other)).ninsn);
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+    try t.expectEqual(@as(u64, 39), m.regs.x[0]);
+}

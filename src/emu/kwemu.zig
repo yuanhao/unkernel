@@ -140,7 +140,11 @@ const nblocks = 2 * nsets;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops = 448 * 1024 - dtlb_extra_ops;
+// Optional block length hints take space from the nursery only. Keep
+// KW_CPU_SIZE, table layout, alignment, and every JIT field offset intact.
+pub const learn_exit = @import("kwemu_options").learn_exit;
+const hint_bytes = if (learn_exit) 256 * 1024 else 0;
+const nops = 448 * 1024 - dtlb_extra_ops - hint_bytes / @sizeOf(Slot);
 /// Ops given up for the data TLBs beyond 1024 entries each, the fill log and
 /// the write-TLB reverse map (544.5 KiB), in steps of 1024 ops: 35K, so that
 /// KW_CPU_SIZE stays. The nursery shrinks by as much.
@@ -362,6 +366,7 @@ const Priv = extern struct {
     /// Per set: the way the next new block replaces.
     victim: [nsets]u8,
     ops: [nops]Slot,
+    stop_hint: [hint_bytes]u8,
     /// JIT tier bookkeeping (-Dkwemu-jit); empty otherwise.
     jit: jc.State,
     /// A64 (src/a64): exclusive-monitor extras, enabled features.

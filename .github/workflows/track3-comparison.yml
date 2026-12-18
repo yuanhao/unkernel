@@ -81,9 +81,9 @@ jobs:
       - name: Build UP and SMP kernels and run kwtest
         run: |
           mkdir -p comparison
-          for variant in interactive runs; do
-            export KWEMU_INTERACTIVE=true KWEMU_JIT_DENSE=false KWEMU_RUNS=false
-            if [[ "$variant" = runs ]]; then export KWEMU_RUNS=true; fi
+          for variant in interactive learned; do
+            export KWEMU_INTERACTIVE=true KWEMU_JIT_DENSE=false KWEMU_RUNS=false KWEMU_LEARN_EXIT=false
+            if [[ "$variant" = learned ]]; then export KWEMU_LEARN_EXIT=true; fi
             kernel/build.sh kernel
             kernel/build.sh smp
             # Match the standard base image. Keep the tests in a separate cpio.
@@ -116,21 +116,21 @@ jobs:
           JS
             cp "$bundle" "comparison/$variant.wasm"
           done
-          if cmp -s comparison/interactive.wasm comparison/runs.wasm; then
-            echo "The dispatch option had no effect on the bundle"
+          if cmp -s comparison/interactive.wasm comparison/learned.wasm; then
+            echo "The branch hint had no effect on the bundle"
             exit 1
           fi
           (cd comparison && sha256sum *.wasm > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: track3-comparison
+          name: track3-learned
           path: comparison/
           retention-days: 1
           if-no-files-found: error
 
       - name: Run SDK interaction tests on both kernels and verify Linux filename support
         run: |
-          for variant in interactive runs; do
+          for variant in interactive learned; do
             SOURCE_BUNDLE="$PWD/comparison/$variant.wasm" node --test test/track3/interaction.test.mjs
           done
           UNKERNEL_TEST_KERNEL="$PWD/comparison/interactive.wasm" node --test --test-name-pattern='vm.mount\(\) and unmount' test/api.test.ts
@@ -175,5 +175,5 @@ jobs:
         run: |
           zig build test -Dkwemu-jit=true -Dkwemu-atomics=true -Dkwemu-interactive=true \
             -Dkwemu-jit-threshold=262144 -Dkwemu-predecode=true -Dkwemu-fuse=true \
-            -Dkwemu-runs=false -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
+            -Dkwemu-runs=false -Dkwemu-learn-exit=true -Dkwemu-jit-region=4 -Dkwemu-jit-targets=0 --summary all 2>&1 | tee cpu.log
           grep -q '= qemu' cpu.log
