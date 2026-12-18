@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Yuanhao Li
-# The toolchain setup and kwtest commands follow release.yml. No publishing.
+# Test both kernel modes on the comparison branch only. No publishing.
 name: Track 3 comparison
 on:
   push:
@@ -89,11 +89,18 @@ jobs:
             # Match the standard base image. Keep the tests in a separate cpio.
             KW_RELEASE=1 kernel/build.sh base
             bundle=vendor/build/bundle/unkernel.wasm
-            node js/cli.ts --timeout 900 --cpus 2 --kernel "$bundle" --initrd base-test \
-              --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee "$variant.log"
-            # A single-CPU boot also reports zero failures after skipping SMP.
-            grep -Fq 'ok   jit: hot() and fphot() on 2 CPUs at once' "$variant.log"
-            grep -q 'kwtest: 0 failure(s)' "$variant.log"
+            # Keep UP coverage and require an actual two-CPU guest on SMP.
+            for cpus in 1 2; do
+              log="$variant-$cpus.log"
+              node js/cli.ts --timeout 900 --cpus "$cpus" --kernel "$bundle" --initrd base-test \
+                --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee "$log"
+              grep -Fq 'kwtest: 0 failure(s)' "$log"
+              if [[ "$cpus" == 2 ]]; then
+                grep -Fq 'ok   jit: hot() and fphot() on 2 CPUs at once' "$log"
+              else
+                grep -Fq 'one CPU online (SMP checks skipped)' "$log"
+              fi
+            done
             node --input-type=module - "$bundle" "$variant" <<'JS'
           import assert from "node:assert/strict";
           import { readFileSync } from "node:fs";
