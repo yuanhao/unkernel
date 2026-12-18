@@ -89,8 +89,10 @@ jobs:
             # Match the standard base image. Keep the tests in a separate cpio.
             KW_RELEASE=1 kernel/build.sh base
             bundle=vendor/build/bundle/unkernel.wasm
-            node js/cli.ts --timeout 900 --smp 2 --kernel "$bundle" --initrd base-test \
+            node js/cli.ts --timeout 900 --cpus 2 --kernel "$bundle" --initrd base-test \
               --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee "$variant.log"
+            # A single-CPU boot also reports zero failures after skipping SMP.
+            grep -Fq 'ok   jit: hot() and fphot() on 2 CPUs at once' "$variant.log"
             grep -q 'kwtest: 0 failure(s)' "$variant.log"
             node --input-type=module - "$bundle" "$variant" <<'JS'
           import assert from "node:assert/strict";
