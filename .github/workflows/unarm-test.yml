@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   cpu:
-    if: github.repository == 'yuanhao/unkernel'
+    if: github.repository == 'yuanhao/unkernel' && !contains(github.event.head_commit.message, '[kernel only]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -94,10 +94,10 @@ jobs:
           mkdir -p vendor/src vendor/build
           git -c advice.detachedHead=false clone --depth 1 --sparse --filter=blob:none --branch llvmorg-22.1.8 https://github.com/llvm/llvm-project.git "$src"
           test "$(git -C "$src" rev-parse HEAD)" = ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
-          git -C "$src" sparse-checkout set lld cmake llvm/cmake
+          git -C "$src" sparse-checkout set lld cmake llvm/cmake libunwind/include
           git -C "$src" -c user.name=unkernel -c user.email=unkernel@localhost am "$PWD"/kernel/patches/llvm/*.patch
           cmake -G Ninja -S "$src/lld" -B "$llout" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DCMAKE_CXX_FLAGS="-I$src/libunwind/include" \
             -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm -DLLVM_LINK_LLVM_DYLIB=ON \
             -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_USE_LINKER=lld
           kernel/build.sh toolchain
