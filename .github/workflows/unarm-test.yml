@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Yuanhao Li
+name: UnARM on the same kwemu sources
+on:
+  push:
+    branches: [codex/unarm-matched-485-test]
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    if: github.repository == 'yuanhao/unkernel' && !contains(github.event.head_commit.message, '[kernel only]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      JOBS: 3
+      BINARYEN_CORES: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 32
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+          use-cache: false
+      - name: Compare ABI 9 native and WebAssembly execution with QEMU
+        shell: bash
+        run: |
+          kernel/build.sh binaryen
+          export WASM_OPT="$PWD/vendor/toolchain/binaryen/bin/wasm-opt"
+          qemu_pkg=qemu-user_10.0.13+ds-0+deb13u1_amd64.deb
+          qemu_sha=ca6ede739327a20ae5a3498230c8a3a9a072c586e131bc6bcc1201eb1725e336
+          curl -fsSL --retry 3 "https://deb.debian.org/debian/pool/main/q/qemu/$qemu_pkg" -o "$RUNNER_TEMP/$qemu_pkg"
+          echo "$qemu_sha  $RUNNER_TEMP/$qemu_pkg" | sha256sum --check
+          export QEMU_AARCH64="$RUNNER_TEMP/qemu-aarch64"
+          dpkg-deb --fsys-tarfile "$RUNNER_TEMP/$qemu_pkg" | tar -xOf - ./usr/bin/qemu-aarch64 > "$QEMU_AARCH64"
+          chmod 755 "$QEMU_AARCH64"
+          "$QEMU_AARCH64" --version
+          git clone --quiet --single-branch -b codex/abi9-kwemu-485 --no-checkout https://github.com/yuanhao/unarm.git "$RUNNER_TEMP/adapter"
+          kernel/tools/unarm.sh --test "$RUNNER_TEMP/adapter" "$RUNNER_TEMP/cpu" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          test "$(grep -c '= qemu' "$RUNNER_TEMP/test.log")" -eq 117
+          cat "$RUNNER_TEMP/cpu/checksums.json"
+
+  abi9:
+    if: github.repository == 'yuanhao/unkernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      JOBS: 3
+      BINARYEN_CORES: 2
+      LINUX_REPO: https://github.com/torvalds/linux.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 32
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+          use-cache: false
+      - name: Verify pinned compiler, CPU sources and linked harnesses
+        shell: bash
+        run: |
+          git diff --exit-code 7995239ae592fb2a1149de5265f48acb9cf1ca1c -- . ':!.github/workflows/unarm-test.yml'
+          bash test/kwemu-pair.sh
+          git clone --quiet --single-branch -b codex/abi9-kwemu-485 --no-checkout https://github.com/yuanhao/unarm.git "$RUNNER_TEMP/adapter"
+          kernel/tools/unarm.sh "$RUNNER_TEMP/adapter" "$RUNNER_TEMP/cpu"
+          cat "$RUNNER_TEMP/cpu/checksums.json"
+      - name: Install Linux build tools
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-22 lld-22 llvm-22 llvm-22-dev libzstd-dev libedit-dev cmake ninja-build flex bison bc m4 e2fsprogs patch
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+      - name: Build patched linker and the guest tests
+        shell: bash
+        run: |
+          # Only lld carries local patches. Link it against the runner's LLVM 22.
+          src="$PWD/vendor/src/llvm22"
+          llout="$PWD/vendor/build/lld22"
+          mkdir -p vendor/src vendor/build
+          git -c advice.detachedHead=false clone --depth 1 --sparse --filter=blob:none --branch llvmorg-22.1.8 https://github.com/llvm/llvm-project.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
+          git -C "$src" sparse-checkout set lld cmake llvm/cmake libunwind/include
+          git -C "$src" -c user.name=unkernel -c user.email=unkernel@localhost am "$PWD"/kernel/patches/llvm/*.patch
+          cmake -G Ninja -S "$src/lld" -B "$llout" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DCMAKE_CXX_FLAGS="-I$src/libunwind/include" \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm -DLLVM_LINK_LLVM_DYLIB=ON \
+            -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_USE_LINKER=lld
+          kernel/build.sh toolchain
+          vendor/toolchain/bin/wasm-ld --version
+          mkdir -p "$RUNNER_TEMP/guest/usr/bin" "$RUNNER_TEMP/guest/dev"
+          zig cc -target aarch64-linux-musl -mcpu=generic -static -O2 -s -o "$RUNNER_TEMP/guest/usr/bin/kwtest" guest/src/test/kwtest.c
+          python3 -I guest/tools/mkcpio.py "$RUNNER_TEMP/guest" "$RUNNER_TEMP/test.cpio" --node dev/console:c:5:1:600 --node dev/null:c:1:3:666
+      - name: Test stock kwemu and optional UnARM against Linux
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/stock" "$RUNNER_TEMP/unarm"
+          export KW_BUILD="$PWD/vendor/build"
+          for engine in stock unarm; do
+            if [[ "$engine" == unarm ]]; then
+              export KWEMU_PAIR="$RUNNER_TEMP/cpu"
+              touch "$KWEMU_PAIR"/{up,smp}/lib/libkwemu.a
+            fi
+            kernel/build.sh kernel
+            kernel/build.sh smp
+            out="$RUNNER_TEMP/$engine"
+            cp "$KW_BUILD/kernel/vmlinux32.wasm" "$out/up.wasm"
+            cp "$KW_BUILD/kernel-smp/vmlinux32.wasm" "$out/smp.wasm"
+            (cd "$RUNNER_TEMP" && sha256sum "$engine"/{up,smp}.wasm)
+            node kernel/tools/bundle.mjs "$out/up.wasm" "$RUNNER_TEMP/test.cpio" -o "$out/k.wasm" --cmdline 'console=hvc0 rdinit=/usr/bin/kwtest' --no-gzip --smp "$out/smp.wasm"
+            for cpus in 1 2; do
+              for jit in on off; do
+                args=()
+                if [[ "$jit" == off ]]; then args=(--no-jit); fi
+                log="$out/boot-$cpus-$jit.log"
+                node --experimental-wasm-jspi js/cli.ts --stats --no-net --timeout 420 --worker --cpus "$cpus" --kernel "$out/k.wasm" --distro none --initrd "$RUNNER_TEMP/test.cpio" --append 'console=hvc0 rdinit=/usr/bin/kwtest' "${args[@]}" </dev/null 2>&1 | tee "$log"
+                grep -F 'kwtest: 0 failure(s)' "$log"
+                if [[ "$cpus" == 2 ]]; then
+                  grep -F 'cpus: 2 of 2 present CPUs online' "$log"
+                  grep -F 'jit: code run on CPU 1, changed on CPU 0:' "$log"
+                fi
+                if [[ "$jit" == on ]]; then
+                  grep -E '^\[host\] jit: [1-9][0-9]* compiled, .*, 0 failed,' "$log"
+                  if [[ "$cpus" == 2 ]]; then
+                    for id in 0 1; do
+                      grep -E "^\\[host\\] jit cpu$id: [1-9][0-9]* compiled, .*, 0 failed," "$log"
+                    done
+                  fi
+                fi
+              done
+            done
+            node --experimental-wasm-jspi js/cli.ts --stats --no-net --timeout 420 --worker --cpus 1 --kernel "$out/smp.wasm" --distro none --initrd "$RUNNER_TEMP/test.cpio" --append 'console=hvc0 rdinit=/usr/bin/kwtest' </dev/null 2>&1 | tee "$out/one-on-smp.log"
+            grep -F 'kwtest: 0 failure(s)' "$out/one-on-smp.log"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { smpPairError } from './kernel/tools/bundle.mjs';
+          const read = name => readFileSync(process.env.RUNNER_TEMP + '/' + name + '.wasm');
+          for (const [a,b] of [['stock','unarm'],['unarm','stock']]) {
+            assert.match(smpPairError(read(a+'/up'),read(b+'/smp')),/not two builds of the same tree/);
+          }
+          JS
+      - name: Stage only the public raw kernels for paired local tests
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p matched/{stock,unarm}
+          for engine in stock unarm; do
+            cp "$engine"/{up,smp}.wasm matched/"$engine/"
+          done
+          cd matched
+          sha256sum {stock,unarm}/{up,smp}.wasm | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: matched-kwemu-485
+          path: ${{ runner.temp }}/matched/
+          retention-days: 1
+          if-no-files-found: error
