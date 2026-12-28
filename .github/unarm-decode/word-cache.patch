@@ -1,79 +1,102 @@
 --- a/src/emu/kwemu.zig
 +++ b/src/emu/kwemu.zig
-@@ -154,7 +154,10 @@
- /// compiled (`tenure`). A full nursery is reset without touching compiled
- /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
- /// make room (their code is dropped).
--const nops_default = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops - members_extra_ops;
-+// A private decoder cache per CPU, paid for entirely out of the nursery.
+@@ -208,2 +208,4 @@
+ pub const Slot = extern struct { lo: u64, hi: u64 };
 +const WordCache = @import("../a64/word_cache.zig").Cache;
 +const word_slots = @sizeOf(WordCache) / @sizeOf(Slot);
-+const nops_default = 448 * 1024 - word_slots - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops - members_extra_ops;
- /// Ops given up for the exec TLB beyond 256 sets and its fill log (48.3
- /// KiB: 3K ops), so that KW_CPU_SIZE stays. The nursery shrinks by as much.
- const xtlb_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XLog) + @sizeOf(Slot) - 1) / @sizeOf(Slot);
-@@ -368,7 +371,11 @@
-     pub const window_regens_max = ring_regens + 1;
-     pub const grows = window_regens_max + 1;
+ /// The ISA-neutral JIT core (block state, slots, cache hooks).
+@@ -370,3 +372,8 @@
      pub const grow_icount = grows + 1;
 -    pub const end = grow_icount + 1;
 +    pub const decode_lookups = grow_icount + 1;
 +    pub const decode_hits = decode_lookups + 1;
 +    pub const decode_bypassed = decode_hits + 1;
 +    pub const decode_sleeps = decode_bypassed + 1;
-+    pub const end = decode_sleeps + 1;
++    pub const decode_unexpanded = decode_sleeps + 1;
++    pub const end = decode_unexpanded + 1;
  };
- 
- pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
-@@ -413,6 +420,7 @@
-     /// The JIT's emission state while it emits a module (-Dkwemu-jit; empty
-     /// otherwise): off the kernel stack.
-     emit: jc.EmitArea,
-+    words: WordCache,
- };
- 
- inline fn hostLoad(comptime T: type, addr: u64) T {
-@@ -1052,6 +1060,7 @@
-     /// Drop every decoded block and all compiled code (kw_cpu_init,
-     /// kw_set_isa, kw_host_reset, tests).
-     pub fn resetCache(self: *Cpu) void {
-+        self.priv.words.reset();
-         self.clearDropped();
-         self.dropCache();
+@@ -468,3 +475,10 @@
+         l.nops = @intCast(nops_default + (size - cpu_size - (l.ops - grown(0, 0).ops)) / @sizeOf(Slot));
++        l.nops -= l.wordSlots();
+         return l;
++    }
++
++    // Only the active, enlarged layout owns this memory. Before grow()
++    // the same bytes may be lent to the kernel or used by dropped().
++    fn wordSlots(l: Layout) u32 {
++        return if (l.ring > ten_default) word_slots else 0;
      }
-@@ -1545,6 +1554,8 @@
-     std.debug.assert(@sizeOf(usize) == 8); // pointer field in kw_cpu
-     // The default size holds what it always did, and every size the nursery
+@@ -1054,2 +1068,3 @@
+     pub fn resetCache(self: *Cpu) void {
++        if (self.wordCache()) |cache| cache.reset();
+         self.clearDropped();
+@@ -1133,2 +1148,5 @@
+         self.setLayout(@intCast(self.priv.grow.max));
++        // The layout change invalidates all pre-growth uses of the tail.
++        // Its old bytes need not be zero even on the first activation.
++        if (self.wordCache()) |cache| cache.reset();
+         // The block table and the pool entries now lie where ops did.
+@@ -1536,1 +1554,8 @@
++    /// Immediately after the live op arena, outside both the nursery
++    /// and tenured ring. A pending growth request does not activate it.
++    pub inline fn wordCache(self: *Cpu) ?*WordCache {
++        if (self.priv.lay.wordSlots() == 0) return null;
++        return @ptrCast(self.opArena(Slot) + self.priv.lay.nops);
++    }
++
+     /// The op arena as `T` (a 16-byte op type of some ISA).
+@@ -1543,2 +1568,3 @@
+ comptime {
++    @setEvalBranchQuota(2000); // Check the arena and optional cache at every supported size.
+     // Layout must match include/kw_emu.h exactly.
+@@ -1547,2 +1573,5 @@
      // of the default at least.
++    std.debug.assert(@alignOf(WordCache) <= @alignOf(Slot));
 +    std.debug.assert(@sizeOf(WordCache) == word_slots * @sizeOf(Slot));
 +    std.debug.assert(Gx.base + Gx.end <= jc.Cx.base);
      const default = Layout.of(cpu_size);
-     std.debug.assert(default.ops + nops_default * @sizeOf(Slot) <= cpu_size);
-     std.debug.assert(default.nops == nops_default and default.ring == ten_default);
+@@ -1552,3 +1581,4 @@
+         const l = Layout.of(mib << 20);
+-        std.debug.assert(l.ops + @as(usize, l.nops) * @sizeOf(Slot) <= mib << 20);
++        const used = @as(usize, l.nops) + l.wordSlots();
++        std.debug.assert(l.ops + used * @sizeOf(Slot) <= mib << 20);
+         std.debug.assert(l.nops - l.ring >= nops_default - ten_default);
 --- a/src/a64/tier.zig
 +++ b/src/a64/tier.zig
-@@ -85,18 +85,26 @@
-         var end = false;
-         var mask: u64 = 0;
+@@ -76,2 +76,10 @@
+     pub fn decode(cpu: *Cpu, b: *Block, pc: u64, host: u64) void {
++        if (cpu.wordCache()) |cache| return decodeBlock(cpu, b, pc, host, cache);
++        return decodeBlock(cpu, b, pc, host, null);
++    }
++
++    // Specialize the loop once per layout. Before growth the null
++    // specialization retains the original decoder and SP checks.
++    fn decodeBlock(cpu: *Cpu, b: *Block, pc: u64, host: u64, cache: anytype) void {
++        const expanded = @TypeOf(cache) != @TypeOf(null);
+         const start: u32 = @intCast(cpu.priv.ops_used);
+@@ -87,2 +95,6 @@
          var sp_mask: u8 = 0;
 +        const wc = @import("word_cache.zig");
-+        const cache = &cpu.priv.words;
-+        const active = cache.enabled();
++        const active = expanded and cache.enabled();
 +        var deferred: u32 = 0;
 +        var hits: u32 = 0;
          var breaks = false; // the block ends as its last instruction may leave SP misaligned
-         while (n < max_block) {
+@@ -90,4 +102,12 @@
              const inst = Cpu.hostRead(u32, page + (cur & page_mask));
 -            var d = ops.decode(inst, cur);
 -            const su = ops.spUse(inst);
--            const sp_ends = su.breaks and d.h() != .mov_sp;
-+            const word = if (active) cache.lookup(inst, cur, &hits) else wc.raw(inst, cur);
-+            var d = word.decoded();
-+            const sp_ends = word.meta & 4 != 0 and d.h() != .mov_sp;
-             // Not right before the block's own start (reached through a
-             // followed branch): the block would be a self-loop, whose next
-             // pass checks nothing. Nor as the last of `max_block`: the
-             // `goto` would be op 64, which compiled code cannot hand back
++            var d: ops.Decoded = undefined;
++            var su: ops.SpUse = undefined;
++            if (expanded) {
++                const word = if (active) cache.lookup(inst, cur, &hits) else wc.raw(inst, cur);
++                d = word.decoded();
++                su = .{ .base = word.meta & 2 != 0, .breaks = word.meta & 4 != 0 };
++            } else {
++                d = ops.decode(inst, cur);
++                su = ops.spUse(inst);
++            }
+             const sp_ends = su.breaks and d.h() != .mov_sp;
+@@ -98,3 +118,6 @@
              // (jc.code_done).
 -            if (sp_ends and (cur +% 4 == pc or n == max_block - 1)) break;
 +            if (sp_ends and (cur +% 4 == pc or n == max_block - 1)) {
@@ -81,26 +104,194 @@
 +                break;
 +            }
              raw[n] = inst;
-             mask |= @as(u64, 1) << @intCast((cur & page_mask) >> 6);
-             const next = cur +% 4;
-@@ -128,10 +136,19 @@
-             const slot: *[2]u64 = @ptrCast(&o[n]);
-             slot.* = .{ d.lo, d.imm };
-             n += 1;
--            if (su.base) sp_mask = 15;
-+            if (word.meta & 2 != 0) sp_mask = 15;
-             breaks = sp_ends;
+@@ -133,2 +156,15 @@
              if (end or breaks or cur & page_mask == 0 or cur & ~page_mask != vpage) break;
-         }
++        }
 +        // A trailing SP break may have been examined but left for the
 +        // next block. Account for that lookup without charging the guest.
 +        const count = @as(u32, @intCast(n)) + deferred;
-+        cache.endBlock(count, hits);
-+        if (kwemu.stats_on) {
-+            kwemu.gx(cpu, if (active) kwemu.Gx.decode_lookups else kwemu.Gx.decode_bypassed, count);
-+            kwemu.gx(cpu, kwemu.Gx.decode_hits, hits);
-+            if (active and !cache.enabled()) kwemu.gx(cpu, kwemu.Gx.decode_sleeps, 1);
++        if (expanded) {
++            cache.endBlock(count, hits);
++            if (kwemu.stats_on) {
++                kwemu.gx(cpu, if (active) kwemu.Gx.decode_lookups else kwemu.Gx.decode_bypassed, count);
++                kwemu.gx(cpu, kwemu.Gx.decode_hits, hits);
++                if (active and !cache.enabled()) kwemu.gx(cpu, kwemu.Gx.decode_sleeps, 1);
++            }
++        } else if (kwemu.stats_on) {
++            kwemu.gx(cpu, kwemu.Gx.decode_unexpanded, count);
+         }
+--- a/src/a64/tier_tests.zig
++++ b/src/a64/tier_tests.zig
+@@ -1881 +1881,172 @@
+ }
++
++test "a64 tier: word cache hits preserve SP guards and defer the final SP write" {
++    var m = try Machine.initCpuSize(t.allocator, 2 << 20, 12 << 20);
++    defer m.deinit();
++    m.cpu.grow();
++    const pc = 0x50000;
++    const load_sp = 0xf94003e0; // LDR X0, [SP]
++    const change_sp = 0xf80087e3; // STR X3, [SP], #8
++    var words = [_]u32{A.nop} ** (tier.max_block + 1);
++    words[0] = load_sp;
++    words[tier.max_block - 1] = change_sp;
++    words[tier.max_block] = A.svc;
++    m.code(pc, &words);
++    // Warm both tags at another PC before building the real block.
++    const cache = m.cpu.wordCache().?;
++    var hits: u32 = 0;
++    for ([_]u32{ load_sp, change_sp, A.nop }) |inst| _ = cache.lookup(inst, pc + 4096, &hits);
++    const block = try m.cpu.lookupIn(tier.Blocks, pc);
++    try t.expectEqual(tier.max_block - 1, block.ninsn);
++    try t.expectEqual(15, block.sp_mask);
++    try t.expectEqual(tier.max_block, cache.attempts);
++    try t.expectEqual(tier.max_block, cache.matches);
++    const next = try m.cpu.lookupIn(tier.Blocks, pc + 4 * (tier.max_block - 1));
++    try t.expectEqual(1, next.ninsn);
++    try t.expectEqual(15, next.sp_mask);
++    try t.expectEqual(tier.max_block + 1, cache.matches);
++}
++
++test "a64 tier: word cache hits leave mov_sp alignment checks to the operation" {
++    var m = try Machine.initCpuSize(t.allocator, 2 << 20, 12 << 20);
++    defer m.deinit();
++    m.cpu.grow();
++    const pc = 0x50000;
++    const add_sp = 0x910007ff; // ADD SP, SP, #1
++    m.code(pc, &.{ A.nop, add_sp, A.svc });
++    var hits: u32 = 0;
++    const cache = m.cpu.wordCache().?;
++    _ = cache.lookup(add_sp, pc + 4096, &hits);
++    const block = try m.cpu.lookupIn(tier.Blocks, pc);
++    try t.expectEqual(3, block.ninsn);
++    try t.expectEqual(1, cache.matches);
++}
++
++fn expectColdWordCache(cpu: *Cpu) !void {
++    const cache = cpu.wordCache() orelse return error.TestUnexpectedResult;
++    // Payload bytes may still be stale. Only valid tags and policy state matter.
++    try t.expect(std.mem.allEqual(u32, &cache.tags, 0));
++    try t.expectEqual(0, cache.attempts);
++    try t.expectEqual(0, cache.matches);
++    try t.expectEqual(0, cache.skip);
++    try t.expectEqual(0, cache.delay);
++    try t.expect(cache.enabled());
++}
++
++test "a64 tier: word cache stays out of the lent reserve and fits every grown CPU" {
++    const wc = @import("word_cache.zig");
++    const guard = 64;
++    const bytes = try t.allocator.alignedAlloc(u8, .fromByteUnits(8), kwemu.cpu_size_max + guard);
++    defer t.allocator.free(bytes);
++    const cpu: *Cpu = @ptrCast(bytes.ptr);
++    for (9..25) |mib| {
++        const size = mib << 20;
++        const grows = mib >= 12; // ABI 9 first doubles the tenured ring at 12 MiB.
++        const canary = bytes[size..][0..guard];
++        @memset(canary, 0x6d);
++        @memset(bytes[kwemu.cpu_size..size], 0xa5);
++        @import("run.zig").cpuInit(cpu, size);
++        try t.expectEqual(if (grows) kwemu.cpu_size else size, cpu.cache_size);
++        try t.expect(cpu.wordCache() == null);
++        if (grows) {
++            // The final 64 KiB hold the dropped-block history before growth.
++            const lent = bytes[kwemu.cpu_size .. size - @sizeOf([kwemu.Grow.dropped_n]u32)];
++            cpu.cache_hold = 1;
++            cpu.resetNursery();
++            cpu.resetCache();
++            try t.expect(cpu.wordCache() == null);
++            try t.expect(std.mem.allEqual(u8, lent, 0xa5));
++            cpu.cache_hold = 0;
++            // Simulate dirty history too. Even the last tag and backoff
++            // counters may land on nonzero bytes when the reserve changes use.
++            @memset(bytes[size - @sizeOf([kwemu.Grow.dropped_n]u32) .. size], 0xa5);
++            cpu.grow();
++            try t.expectEqual(size, cpu.cache_size);
++            try expectColdWordCache(cpu);
 +        }
-         const ninsn = n;
-         if (!end or o[n - 1].h == .generic) {
-             o[n] = .{ .h = .goto, .a = @intFromBool(breaks), .imm = cur };
++        const lay = kwemu.Layout.of(size);
++        const limit = @intFromPtr(cpu) + size;
++        const arena_end = @intFromPtr(cpu.opArena(kwemu.Slot) + lay.nops);
++        try t.expect(arena_end <= limit);
++        if (cpu.wordCache()) |cache| {
++            try t.expect(grows);
++            try t.expect(@intFromPtr(cache) >= arena_end);
++            try t.expect(@intFromPtr(cache) + @sizeOf(wc.Cache) <= limit);
++        }
++        cpu.resetCache();
++        try t.expect(std.mem.allEqual(u8, canary, 0x6d));
++    }
++}
++
++test "a64 tier: word cache hits rebase after a nursery reset and stay local to a grown CPU" {
++    var m = try Machine.initCpuSize(t.allocator, 2 << 20, 12 << 20);
++    defer m.deinit();
++    var other = try Machine.initCpuSize(t.allocator, 2 << 20, 12 << 20);
++    defer other.deinit();
++    // The test machines share a host JIT table. Keep both in the decoded tier.
++    if (jc.enabled) {
++        m.cpu.priv.jit.threshold = jc.never;
++        other.cpu.priv.jit.threshold = jc.never;
++    }
++    const words = [_]u32{
++        0x10000000, // ADR X0, .
++        0xb0000001, // ADRP X1, next page
++        A.b(2),
++        A.movz(2, 9, 0), // skipped
++        A.svc,
++    };
++    const pcs = [_]u64{ 0x50000, 0x83a44 };
++    for (pcs) |pc| {
++        m.map(pc & ~@as(u64, 4095), m.frame(), R | X);
++        @memcpy(m.at(pc)[0..@sizeOf(@TypeOf(words))], std.mem.sliceAsBytes(&words));
++    }
++    const execute = struct {
++        fn at(machine: *Machine, pc: u64) !void {
++            machine.regs = .{ .pc = pc };
++            machine.cpu.budget = 8;
++            const before = machine.cpu.icount;
++            try expectEv(machine, mach.EV_SYSCALL, tier.run(machine.cpu, &machine.regs));
++            try t.expectEqual(before + 4, machine.cpu.icount);
++            try t.expectEqual(4, machine.cpu.budget);
++            try t.expectEqual(pc + 20, machine.regs.pc);
++            try t.expectEqual(pc, machine.regs.x[0]);
++            try t.expectEqual((pc & ~@as(u64, 4095)) + 4096, machine.regs.x[1]);
++            try t.expectEqual(0, machine.regs.x[2]);
++        }
++    }.at;
++
++    try execute(&m, pcs[0]);
++    try t.expect(m.cpu.wordCache() == null);
++    m.cpu.grow();
++    try t.expect(other.cpu.wordCache() == null);
++    other.cpu.grow();
++    const cache = m.cpu.wordCache() orelse return error.TestUnexpectedResult;
++    const peer = other.cpu.wordCache() orelse return error.TestUnexpectedResult;
++    try t.expect(cache != peer);
++    try execute(&m, pcs[0]);
++    try t.expectEqual(4, cache.attempts);
++    try t.expectEqual(0, cache.matches);
++    try expectColdWordCache(other.cpu);
++
++    m.cpu.resetNursery();
++    try execute(&m, pcs[1]);
++    try t.expectEqual(8, cache.attempts);
++    try t.expectEqual(4, cache.matches);
++    other.code(pcs[0], &words);
++    try execute(&other, pcs[0]);
++    try t.expectEqual(4, peer.attempts);
++    try t.expectEqual(0, peer.matches);
++    peer.endBlock(512, 0);
++    try t.expect(!peer.enabled());
++    try t.expect(cache.enabled());
++
++    m.cpu.resetCache();
++    try expectColdWordCache(m.cpu);
++    try t.expect(!peer.enabled());
++    try execute(&m, pcs[1]);
++    try t.expectEqual(4, cache.attempts);
++    try t.expectEqual(0, cache.matches);
++    kwemu.hostReset(other.cpu);
++    try expectColdWordCache(other.cpu);
++    try t.expectEqual(4, cache.attempts);
++}

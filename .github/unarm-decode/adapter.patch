@@ -1,5 +1,5 @@
 diff --git a/scripts/build-abi9.sh b/scripts/build-abi9.sh
-index 83fc999..2370611 100755
+index 83fc999..da51273 100755
 --- a/scripts/build-abi9.sh
 +++ b/scripts/build-abi9.sh
 @@ -8,9 +8,10 @@ test_all=false
@@ -39,7 +39,7 @@ index 83fc999..2370611 100755
      cmp include/kw_emu.h "$src/include/kw_emu.h"
 -    printf '{"mode":"%s","baseline":%s,"adaptive":%s,"multicore":%s}\n' "$mode" "$baseline" "$adaptive" "$multicore" > pair/policy.json
 +    extra=
-+    if "$decode_cache"; then extra=',"decodeCache":true'; fi
++    if "$decode_cache"; then extra=',"decodeCache":true,"decodeCacheAfterGrowth":true'; fi
 +    printf '{"mode":"%s","baseline":%s,"adaptive":%s,"multicore":%s%s}\n' "$mode" "$baseline" "$adaptive" "$multicore" "$extra" > pair/policy.json
      node "$root/compat/abi9/verify.mjs" pair --record
      if "$test_all"; then
