@@ -1,0 +1,46 @@
+diff --git a/scripts/build-abi9.sh b/scripts/build-abi9.sh
+index 83fc999..2370611 100755
+--- a/scripts/build-abi9.sh
++++ b/scripts/build-abi9.sh
+@@ -8,9 +8,10 @@ test_all=false
+ multicore=false
+ baseline=false
+ adaptive=false
++decode_cache=false
+ mode=proven
+ usage() {
+-    echo "usage: $0 [--test] [--control|--compact|--selective|--ir] [--baseline] [--adaptive] [--multicore] UNKERNEL_SOURCE NEW_OUTPUT_DIRECTORY" >&2
++    echo "usage: $0 [--test] [--control|--compact|--selective|--ir] [--baseline] [--adaptive] [--multicore] [--decode-cache] UNKERNEL_SOURCE NEW_OUTPUT_DIRECTORY" >&2
+     exit 2
+ }
+ while [ "$#" -gt 0 ]; do
+@@ -22,6 +23,7 @@ while [ "$#" -gt 0 ]; do
+             ;;
+         --baseline) baseline=true ;;
+         --adaptive) baseline=true; adaptive=true ;;
++        --decode-cache) decode_cache=true ;;
+         --multicore) multicore=true ;;
+         --) shift; break ;;
+         -*) usage ;;
+@@ -62,6 +64,10 @@ trap 'rm -rf "$work"' EXIT
+     patch -f -F 0 -p1 < "$root/compat/abi9/templates.patch"
+     cp "$root/compat/abi9/abi9.zig" src/a64/compiler/
+     cp "$root/src/a64/jit/optimizer.zig" src/a64/jit/
++    if "$decode_cache"; then
++        cp "$root/src/a64/word_cache.zig" src/a64/
++        patch -f -F 0 -p1 < "$root/compat/abi9/word-cache.patch"
++    fi
+     mkdir -p pair/include
+     cp include/kw_emu.h pair/include/
+     # The kernel hashes both archives. Use a fixed member name so a
+@@ -82,7 +88,9 @@ trap 'rm -rf "$work"' EXIT
+         build_abi9 abi9-harness -Dkwemu-jit=true -Dkwemu-atomics="$atomics" -Dunarm-multicore="$sharing" -Dabi9-prebuilt=true --prefix "pair/$variant"
+     done
+     cmp include/kw_emu.h "$src/include/kw_emu.h"
+-    printf '{"mode":"%s","baseline":%s,"adaptive":%s,"multicore":%s}\n' "$mode" "$baseline" "$adaptive" "$multicore" > pair/policy.json
++    extra=
++    if "$decode_cache"; then extra=',"decodeCache":true'; fi
++    printf '{"mode":"%s","baseline":%s,"adaptive":%s,"multicore":%s%s}\n' "$mode" "$baseline" "$adaptive" "$multicore" "$extra" > pair/policy.json
+     node "$root/compat/abi9/verify.mjs" pair --record
+     if "$test_all"; then
+         build_abi9 test -Dunarm-multicore="$multicore"

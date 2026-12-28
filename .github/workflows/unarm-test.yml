@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Yuanhao Li
-name: UnARM ARM64 cache experiment
+name: UnARM adaptive ARM64 decoder comparison
 on:
   push:
-    branches: [codex/unarm-cache-485-test]
+    branches: [codex/unarm-adaptive-485-test]
 permissions:
   contents: read
 
@@ -32,33 +32,17 @@ jobs:
       - name: Verify pinned compiler, CPU sources and linked harnesses
         shell: bash
         run: |
-          git diff --exit-code 7995239ae592fb2a1149de5265f48acb9cf1ca1c -- . ':!.github/workflows/unarm-test.yml'
+          git diff --exit-code 7995239ae592fb2a1149de5265f48acb9cf1ca1c -- . ':!.github/workflows/unarm-test.yml' ':!.github/unarm-decode/**'
           bash test/kwemu-pair.sh
           git clone --quiet --single-branch -b codex/abi9-kwemu-485 --no-checkout https://github.com/yuanhao/unarm.git "$RUNNER_TEMP/adapter"
           adapter="$RUNNER_TEMP/adapter"
           git -C "$adapter" checkout --detach 35efca0490c69a5d6bb43a84eb7cb26c02843b36
+          cp .github/unarm-decode/word_cache.zig "$adapter/src/a64/"
+          cp .github/unarm-decode/word-cache.patch "$adapter/compat/abi9/"
+          git -C "$adapter" apply "$PWD/.github/unarm-decode/adapter.patch"
           cp -R "$adapter" "$RUNNER_TEMP/stats"
           sed -i 's/zig build "\$@" -Dunarm-mode/zig build "$@" -Dkwemu-stats=true -Dunarm-mode/' "$RUNNER_TEMP/stats/scripts/build-abi9.sh"
           grep -F -- '-Dkwemu-stats=true' "$RUNNER_TEMP/stats/scripts/build-abi9.sh"
-          # The test policy only affects a still-resident entry evicted for space.
-          mkdir "$RUNNER_TEMP/pilot"
-          cp -R src include build.zig build.zig.zon test "$RUNNER_TEMP/pilot/"
-          (cd "$RUNNER_TEMP/pilot" && python3 -I - <<'PYTHON'
-          from pathlib import Path
-          src = Path("src/emu/jitcore.zig")
-          old = "            b.jx.st = st.threshold; // recompiled when hot again"
-          new = """            // After a capacity eviction, give the region's original entry
-                      // half credit if it still owns the same slot. Never keep code,
-                      // transfer state or credit from invalidation or a cache reset.
-                      b.jx.st = if (why == .clock and m.* == pool(cpu)[i].owner)
-                          @max(1, st.threshold >> 1)
-                      else
-                          st.threshold;"""
-          text = src.read_text()
-          assert text.count(old) == 1
-          src.write_text(text.replace(old, new))
-          PYTHON
-          )
           sh "$adapter/scripts/build-abi9.sh" "$PWD" "$RUNNER_TEMP/cpu-reference"
       - name: Install Linux build tools
         shell: bash
@@ -97,9 +81,9 @@ jobs:
           for variant in reference pilot diagnostic probe; do
             export KWEMU_PAIR="$RUNNER_TEMP/cpu-$variant"
             case "$variant" in
-              pilot) sh "$RUNNER_TEMP/adapter/scripts/build-abi9.sh" "$RUNNER_TEMP/pilot" "$KWEMU_PAIR" ;;
+              pilot) sh "$RUNNER_TEMP/adapter/scripts/build-abi9.sh" --decode-cache "$PWD" "$KWEMU_PAIR" ;;
               diagnostic) sh "$RUNNER_TEMP/stats/scripts/build-abi9.sh" "$PWD" "$KWEMU_PAIR" ;;
-              probe) sh "$RUNNER_TEMP/stats/scripts/build-abi9.sh" "$RUNNER_TEMP/pilot" "$KWEMU_PAIR" ;;
+              probe) sh "$RUNNER_TEMP/stats/scripts/build-abi9.sh" --decode-cache "$PWD" "$KWEMU_PAIR" ;;
             esac
             cat "$KWEMU_PAIR/checksums.json"
             touch "$KWEMU_PAIR"/{up,smp}/lib/libkwemu.a
@@ -130,7 +114,7 @@ jobs:
           test "$(cut -c1-64 SHA256SUMS | sort -u | wc -l)" -eq 4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: unarm-cache-485
+          name: unarm-adaptive-485
           path: ${{ runner.temp }}/matched/
           retention-days: 1
           if-no-files-found: error

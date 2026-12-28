@@ -1,0 +1,106 @@
+--- a/src/emu/kwemu.zig
++++ b/src/emu/kwemu.zig
+@@ -154,7 +154,10 @@
+ /// compiled (`tenure`). A full nursery is reset without touching compiled
+ /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
+ /// make room (their code is dropped).
+-const nops_default = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops - members_extra_ops;
++// A private decoder cache per CPU, paid for entirely out of the nursery.
++const WordCache = @import("../a64/word_cache.zig").Cache;
++const word_slots = @sizeOf(WordCache) / @sizeOf(Slot);
++const nops_default = 448 * 1024 - word_slots - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops - members_extra_ops;
+ /// Ops given up for the exec TLB beyond 256 sets and its fill log (48.3
+ /// KiB: 3K ops), so that KW_CPU_SIZE stays. The nursery shrinks by as much.
+ const xtlb_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XLog) + @sizeOf(Slot) - 1) / @sizeOf(Slot);
+@@ -368,7 +371,11 @@
+     pub const window_regens_max = ring_regens + 1;
+     pub const grows = window_regens_max + 1;
+     pub const grow_icount = grows + 1;
+-    pub const end = grow_icount + 1;
++    pub const decode_lookups = grow_icount + 1;
++    pub const decode_hits = decode_lookups + 1;
++    pub const decode_bypassed = decode_hits + 1;
++    pub const decode_sleeps = decode_bypassed + 1;
++    pub const end = decode_sleeps + 1;
+ };
+ 
+ pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
+@@ -413,6 +420,7 @@
+     /// The JIT's emission state while it emits a module (-Dkwemu-jit; empty
+     /// otherwise): off the kernel stack.
+     emit: jc.EmitArea,
++    words: WordCache,
+ };
+ 
+ inline fn hostLoad(comptime T: type, addr: u64) T {
+@@ -1052,6 +1060,7 @@
+     /// Drop every decoded block and all compiled code (kw_cpu_init,
+     /// kw_set_isa, kw_host_reset, tests).
+     pub fn resetCache(self: *Cpu) void {
++        self.priv.words.reset();
+         self.clearDropped();
+         self.dropCache();
+     }
+@@ -1545,6 +1554,8 @@
+     std.debug.assert(@sizeOf(usize) == 8); // pointer field in kw_cpu
+     // The default size holds what it always did, and every size the nursery
+     // of the default at least.
++    std.debug.assert(@sizeOf(WordCache) == word_slots * @sizeOf(Slot));
++    std.debug.assert(Gx.base + Gx.end <= jc.Cx.base);
+     const default = Layout.of(cpu_size);
+     std.debug.assert(default.ops + nops_default * @sizeOf(Slot) <= cpu_size);
+     std.debug.assert(default.nops == nops_default and default.ring == ten_default);
+--- a/src/a64/tier.zig
++++ b/src/a64/tier.zig
+@@ -85,18 +85,26 @@
+         var end = false;
+         var mask: u64 = 0;
+         var sp_mask: u8 = 0;
++        const wc = @import("word_cache.zig");
++        const cache = &cpu.priv.words;
++        const active = cache.enabled();
++        var deferred: u32 = 0;
++        var hits: u32 = 0;
+         var breaks = false; // the block ends as its last instruction may leave SP misaligned
+         while (n < max_block) {
+             const inst = Cpu.hostRead(u32, page + (cur & page_mask));
+-            var d = ops.decode(inst, cur);
+-            const su = ops.spUse(inst);
+-            const sp_ends = su.breaks and d.h() != .mov_sp;
++            const word = if (active) cache.lookup(inst, cur, &hits) else wc.raw(inst, cur);
++            var d = word.decoded();
++            const sp_ends = word.meta & 4 != 0 and d.h() != .mov_sp;
+             // Not right before the block's own start (reached through a
+             // followed branch): the block would be a self-loop, whose next
+             // pass checks nothing. Nor as the last of `max_block`: the
+             // `goto` would be op 64, which compiled code cannot hand back
+             // (jc.code_done).
+-            if (sp_ends and (cur +% 4 == pc or n == max_block - 1)) break;
++            if (sp_ends and (cur +% 4 == pc or n == max_block - 1)) {
++                deferred = 1;
++                break;
++            }
+             raw[n] = inst;
+             mask |= @as(u64, 1) << @intCast((cur & page_mask) >> 6);
+             const next = cur +% 4;
+@@ -128,10 +136,19 @@
+             const slot: *[2]u64 = @ptrCast(&o[n]);
+             slot.* = .{ d.lo, d.imm };
+             n += 1;
+-            if (su.base) sp_mask = 15;
++            if (word.meta & 2 != 0) sp_mask = 15;
+             breaks = sp_ends;
+             if (end or breaks or cur & page_mask == 0 or cur & ~page_mask != vpage) break;
+         }
++        // A trailing SP break may have been examined but left for the
++        // next block. Account for that lookup without charging the guest.
++        const count = @as(u32, @intCast(n)) + deferred;
++        cache.endBlock(count, hits);
++        if (kwemu.stats_on) {
++            kwemu.gx(cpu, if (active) kwemu.Gx.decode_lookups else kwemu.Gx.decode_bypassed, count);
++            kwemu.gx(cpu, kwemu.Gx.decode_hits, hits);
++            if (active and !cache.enabled()) kwemu.gx(cpu, kwemu.Gx.decode_sleeps, 1);
++        }
+         const ninsn = n;
+         if (!end or o[n - 1].h == .generic) {
+             o[n] = .{ .h = .goto, .a = @intFromBool(breaks), .imm = cur };
