@@ -61,11 +61,11 @@ echo invalid > b/up/lib/libkwemu.a
 reject b
 rm a/smp/lib/libkwemu.a
 reject a
-# Reject invalid input before opening an archive or starting the compiler.
+# Reject invalid input before reading a source tree or starting the compiler.
 if "$root/kernel/tools/unarm.sh" "$header" "$tmp/pair" 2>err; then
-	echo "unexpectedly accepted an invalid UnARM archive" >&2
+	echo "unexpectedly accepted an invalid UnARM checkout" >&2
 	exit 1
 fi
-grep -q 'expected the UnARM v0.2.0 source archive' err
+grep -q 'expected a local UnARM checkout' err
 [ ! -e "$tmp/pair" ]
 echo 'kwemu pair checks passed'
